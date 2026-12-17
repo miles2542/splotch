@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+
   interface Props {
     canUndo: boolean;
     canTossHalf: boolean;
@@ -36,6 +38,13 @@
     holdingUndo = false;
     holdProgress = 0;
   }
+
+  onDestroy(() => {
+    if (holdRaf !== null) {
+      cancelAnimationFrame(holdRaf);
+      holdRaf = null;
+    }
+  });
 
   function startUndoPress() {
     if (!canUndo || busy) return;
@@ -93,25 +102,23 @@
     onkeydown={handleUndoKeyDown}
     oncontextmenu={(e) => e.preventDefault()}
   >
-    {#if holdProgress > 0.05}
-      <span
-        class="pointer-events-none absolute inset-y-0 left-0 bg-rose-500/25 transition-none"
-        style="width: {Math.round(holdProgress * 100)}%;"
-      ></span>
-    {/if}
+    <span
+      class="pointer-events-none absolute inset-0 origin-left bg-rose-500/22"
+      style="transform: scaleX({holdProgress > 0.03 ? holdProgress.toFixed(3) : 0}); transition: {holdingUndo ? 'none' : 'transform 200ms var(--ease-out)'};"
+    ></span>
     <svg
-      class="relative z-10 h-[17px] w-[17px] shrink-0"
+      class="relative z-10 h-[17px] w-[17px] shrink-0 -translate-y-[0.5px]"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      stroke-width="2.3"
+      stroke-width="2.2"
       stroke-linecap="round"
       stroke-linejoin="round"
     >
       <path d="M9 14 4 9l5-5" />
       <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
     </svg>
-    <span class="relative z-10">{holdProgress > 0.25 ? 'Clear…' : 'Undo'}</span>
+    <span class="relative z-10 min-w-[44px] text-center">{holdProgress > 0.25 ? 'Clear…' : 'Undo'}</span>
   </button>
 
   <!-- ½ Toss Half -->

@@ -26,7 +26,7 @@
 
 <div
   class="flex items-center gap-3.5 px-3.5 py-2.5"
-  style="border-bottom: 1.5px solid var(--island-hairline); color: var(--island-ink);"
+  style="border-bottom: 1px solid var(--island-hairline); color: var(--island-ink);"
 >
   <!-- Realistic Painted Brushstroke SVG Swatch (pure neutral ridge overlays, zero hue shift) -->
   <div class="relative h-[60px] w-[112px] shrink-0">
@@ -104,7 +104,7 @@
   <div class="min-w-0 flex-1">
     <div class="flex items-center gap-1.5">
       <span
-        class="font-meta text-[10.5px] font-bold uppercase tracking-[0.11em]"
+        class="font-meta text-[10.5px] font-bold uppercase tracking-[0.07em]"
         style="color: var(--island-ink-muted);"
       >
         Target
@@ -136,17 +136,15 @@
               class="relative h-[9px] w-[9px] overflow-hidden rounded-full border-[1.5px]"
               style="border-color: var(--island-ink);"
             >
-              {#if fill > 0.02}
-                <span
-                  class="absolute inset-y-0 left-0 block transition-[width] duration-150"
-                  style="width: {Math.round(fill * 100)}%; background-color: var(--island-ink);"
-                ></span>
-              {/if}
+              <span
+                class="absolute inset-0 block origin-left"
+                style="transform: scaleX({fill > 0.02 ? fill.toFixed(3) : 0}); background-color: var(--island-ink); transition: transform 150ms var(--ease-out);"
+              ></span>
             </span>
           {/each}
         </div>
         <span
-          class="font-meta text-[11.5px] font-semibold tabular-nums"
+          class="min-w-[74px] whitespace-nowrap font-meta text-[11.5px] font-semibold tabular-nums"
           style="color: var(--island-ink-muted);"
         >
           {formattedVolume} / {MAX_CLASSIC_VOLUME} dabs

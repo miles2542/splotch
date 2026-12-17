@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { PALETTE, type PigmentAmounts, type PigmentDef, type PigmentId } from '../engine/color';
 
   interface Props {
@@ -27,6 +28,11 @@
 
   let squishTimer: ReturnType<typeof setTimeout> | null = null;
   let labelTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onDestroy(() => {
+    if (squishTimer) clearTimeout(squishTimer);
+    if (labelTimer) clearTimeout(labelTimer);
+  });
 
   function formatCount(amount: number): string {
     if (Math.abs(amount - Math.round(amount)) < 0.05) {
@@ -75,16 +81,17 @@
   aria-label="9-Pigment Paint Tray"
   class="relative px-3 pt-2.5 pb-1.5"
 >
-  <!-- Subtle Floating Pigment Name Pill (zero layout shift) -->
-  {#if activeLabelPigment}
-    <div
-      class="pointer-events-none absolute -top-3.5 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border-[1.5px] px-2.5 py-0.5 font-meta text-[11px] font-bold shadow-sm"
-      style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
-    >
+  <!-- Subtle Floating Pigment Name Pill (zero layout shift, interruptible) -->
+  <div
+    aria-hidden={!activeLabelPigment}
+    data-visible={activeLabelPigment ? 'true' : 'false'}
+    class="tray-label-pill pointer-events-none absolute -top-3.5 left-1/2 z-20 whitespace-nowrap rounded-full px-2.5 py-0.5 font-meta text-[11px] font-bold"
+  >
+    {#if activeLabelPigment}
       {activeLabelPigment.name}
       <span class="opacity-60">· {activeLabelPigment.ciCode}</span>
-    </div>
-  {/if}
+    {/if}
+  </div>
 
   {#key fullShakeKey}
     <div
@@ -97,8 +104,8 @@
           {@const amt = amounts[pigment.id] ?? 0}
           <button
             type="button"
-            class="group relative flex h-[54px] w-[54px] items-center justify-center rounded-full p-0 transition-opacity duration-150 focus-visible:outline-[2.5px] focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-ink)] sm:h-[58px] sm:w-[58px]"
-            style="touch-action: manipulation; opacity: {disabled || full ? 0.45 : 1};"
+            class="dollop-btn group relative flex h-[54px] w-[54px] items-center justify-center rounded-full p-0 sm:h-[58px] sm:w-[58px]"
+            style="opacity: {disabled || full ? 0.45 : 1};"
             aria-label="Add {pigment.name} ({pigment.ciCode})"
             title="{pigment.name} ({pigment.ciCode})"
             onclick={(ev) => handleTap(pigment, idx, ev)}
@@ -108,7 +115,7 @@
           >
           <svg
             viewBox="0 0 64 64"
-            class="h-full w-full overflow-visible drop-shadow-[0_3px_2.5px_rgba(0,0,0,0.22)] transition-transform duration-100 group-active:scale-95 {squishingId === pigment.id ? 'animate-dollop-squish' : ''}"
+            class="dollop-svg h-full w-full overflow-visible drop-shadow-[0_3px_2.5px_rgba(0,0,0,0.22)] {squishingId === pigment.id ? 'animate-dollop-squish' : ''}"
           >
             <!-- Organic plump impasto dollop silhouette -->
             <path
@@ -155,7 +162,7 @@
 
           {#if amt > 1e-4}
             <span
-              class="pointer-events-none absolute -right-1 -top-1 rounded-full border-[1.5px] px-1.5 py-[1px] font-meta text-[10.5px] font-bold leading-tight shadow-sm"
+              class="pointer-events-none absolute -right-1 -top-1 min-w-[22px] rounded-full border px-1.5 py-[1px] text-center font-meta text-[10.5px] font-bold leading-tight tabular-nums shadow-sm"
               style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
             >
               {formatCount(amt)}
@@ -171,8 +178,8 @@
         {@const amt = amounts[pigment.id] ?? 0}
           <button
             type="button"
-            class="group relative flex h-[54px] w-[54px] items-center justify-center rounded-full p-0 transition-opacity duration-150 focus-visible:outline-[2.5px] focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-ink)] sm:h-[58px] sm:w-[58px]"
-            style="touch-action: manipulation; opacity: {disabled || full ? 0.45 : 1};"
+            class="dollop-btn group relative flex h-[54px] w-[54px] items-center justify-center rounded-full p-0 sm:h-[58px] sm:w-[58px]"
+            style="opacity: {disabled || full ? 0.45 : 1};"
             aria-label="Add {pigment.name} ({pigment.ciCode})"
             title="{pigment.name} ({pigment.ciCode})"
             onclick={(ev) => handleTap(pigment, idx + 5, ev)}
@@ -182,7 +189,7 @@
           >
           <svg
             viewBox="0 0 64 64"
-            class="h-full w-full overflow-visible drop-shadow-[0_3px_2.5px_rgba(0,0,0,0.22)] transition-transform duration-100 group-active:scale-95 {squishingId === pigment.id ? 'animate-dollop-squish' : ''}"
+            class="dollop-svg h-full w-full overflow-visible drop-shadow-[0_3px_2.5px_rgba(0,0,0,0.22)] {squishingId === pigment.id ? 'animate-dollop-squish' : ''}"
           >
             <path
               d="M32 6 C41 6, 48 9, 53 16 C58 23, 59 33, 55 43 C51 52, 42 58, 31 58 C20 58, 11 52, 8 42 C5 33, 7 22, 13 15 C19 9, 25 6, 32 6 Z"
@@ -225,7 +232,7 @@
 
           {#if amt > 1e-4}
             <span
-              class="pointer-events-none absolute -right-1 -top-1 rounded-full border-[1.5px] px-1.5 py-[1px] font-meta text-[10.5px] font-bold leading-tight shadow-sm"
+              class="pointer-events-none absolute -right-1 -top-1 min-w-[22px] rounded-full border px-1.5 py-[1px] text-center font-meta text-[10.5px] font-bold leading-tight tabular-nums shadow-sm"
               style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
             >
               {formatCount(amt)}

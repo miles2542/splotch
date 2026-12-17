@@ -4,6 +4,12 @@
   --font-display: 'Nunito', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, sans-serif;
   --font-meta: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
 
+  /* Motion & Easing Tokens */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-subtle: ease;
+
   /* Light mode — warm studio porcelain */
   --studio-bg: #F4F2EE;
   --studio-surface: #FAF8F5;
@@ -12,14 +18,27 @@
   --studio-ink-muted: #6E675F;
   --studio-border: #3A3530;
   --studio-ledge: #3A3530;
-  --studio-hairline: rgba(58, 53, 48, 0.14);
+  --studio-hairline: oklch(0 0 0 / 0.09);
+
+  /* Layered low-alpha elevation shadows */
+  --shadow-float:
+    0 1px 2px rgba(38, 35, 32, 0.06),
+    0 8px 22px -4px rgba(38, 35, 32, 0.13),
+    0 0 0 1px oklch(0 0 0 / 0.08);
+  --shadow-sheet:
+    0 -2px 6px rgba(38, 35, 32, 0.06),
+    0 -12px 32px -4px rgba(38, 35, 32, 0.16),
+    0 0 0 1px oklch(0 0 0 / 0.08);
+  --shadow-island:
+    0 3px 0 var(--studio-ledge),
+    0 8px 20px -8px rgba(38, 35, 32, 0.12);
 
   /* Shared Neutral Color-Critical Island (light) */
   --island-mat: #EFECE6;
   --island-slab: #EFECE6;
   --island-ink: #2A2724;
   --island-ink-muted: #66615A;
-  --island-hairline: rgba(58, 53, 48, 0.14);
+  --island-hairline: rgba(58, 53, 48, 0.12);
 
   /* Primary CTA */
   --cta-bg: #262320;
@@ -45,14 +64,26 @@
   --studio-ink-muted: #A4A9B4;
   --studio-border: #4A4F5B;
   --studio-ledge: #0E1014;
-  --studio-hairline: rgba(255, 255, 255, 0.1);
+  --studio-hairline: oklch(1 0 0 / 0.10);
+
+  --shadow-float:
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    0 10px 26px -4px rgba(0, 0, 0, 0.44),
+    0 0 0 1px oklch(1 0 0 / 0.10);
+  --shadow-sheet:
+    0 -2px 8px rgba(0, 0, 0, 0.28),
+    0 -14px 36px -4px rgba(0, 0, 0, 0.5),
+    0 0 0 1px oklch(1 0 0 / 0.10);
+  --shadow-island:
+    0 3px 0 var(--studio-ledge),
+    0 10px 24px -8px rgba(0, 0, 0, 0.38);
 
   /* Shared Neutral Color-Critical Island — Munsell N5 Mid-Gray default */
   --island-mat: #777777;
   --island-slab: #777777;
   --island-ink: #F7F7F7;
   --island-ink-muted: rgba(255, 255, 255, 0.8);
-  --island-hairline: rgba(255, 255, 255, 0.18);
+  --island-hairline: rgba(255, 255, 255, 0.16);
 
   /* Primary CTA in dark mode */
   --cta-bg: #F4F2EE;
@@ -74,7 +105,7 @@
   --island-slab: #535353;
   --island-ink: #F5F5F5;
   --island-ink-muted: rgba(255, 255, 255, 0.78);
-  --island-hairline: rgba(255, 255, 255, 0.16);
+  --island-hairline: rgba(255, 255, 255, 0.14);
 }
 
 html,
@@ -104,7 +135,32 @@ body,
   font-family: var(--font-meta);
 }
 
-/* Tactile Indie-Craft Button — warm 2px ink border + 3px bottom press-ledge */
+/* Clean theme-aware keyboard focus ring (never flashes on touch/mouse) */
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--studio-ink);
+  outline-offset: 2px;
+}
+
+/* Invisible >=44x44px touch hit target expansion for compact visual controls */
+.hit-target-44 {
+  position: relative;
+}
+
+.hit-target-44::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  min-width: 44px;
+  min-height: 44px;
+  width: 100%;
+  height: 100%;
+}
+
+/* Tactile Indie-Craft Button — warm ink edge + press-ledge + 0.97 active scale */
 .tactile-btn {
   position: relative;
   display: inline-flex;
@@ -115,68 +171,242 @@ body,
   font-weight: 800;
   background-color: var(--btn-bg);
   color: var(--btn-fg);
-  border: 2px solid var(--studio-border);
-  box-shadow: 0 3px 0 var(--btn-ledge);
+  border: 1.5px solid var(--studio-border);
+  box-shadow: 0 2.5px 0 var(--btn-ledge);
   transition:
-    transform 110ms cubic-bezier(0.22, 1.35, 0.36, 1),
-    box-shadow 110ms cubic-bezier(0.22, 1.35, 0.36, 1),
-    opacity 150ms ease,
-    background-color 150ms ease;
+    transform 130ms var(--ease-out),
+    box-shadow 130ms var(--ease-out),
+    opacity 150ms var(--ease-subtle),
+    background-color 150ms var(--ease-subtle),
+    border-color 150ms var(--ease-subtle);
   touch-action: manipulation;
   cursor: pointer;
 }
 
 .tactile-btn:active:not(:disabled),
 .tactile-btn.is-pressed:not(:disabled) {
-  transform: translateY(2px);
+  transform: translateY(1.5px) scale(0.97);
   box-shadow: 0 1px 0 var(--btn-ledge);
-}
-
-.tactile-btn:focus-visible {
-  outline: 2.5px solid var(--studio-ink);
-  outline-offset: 2px;
 }
 
 .tactile-btn:disabled {
   opacity: 0.42;
   cursor: not-allowed;
-  box-shadow: 0 2px 0 var(--btn-ledge);
+  box-shadow: 0 1.5px 0 var(--btn-ledge);
 }
 
 .tactile-btn-primary {
   background-color: var(--cta-bg);
   color: var(--cta-fg);
   border-color: var(--cta-border);
-  box-shadow: 0 3px 0 var(--cta-ledge);
+  box-shadow: 0 2.5px 0 var(--cta-ledge);
 }
 
 .tactile-btn-primary:active:not(:disabled) {
-  transform: translateY(2px);
+  transform: translateY(1.5px) scale(0.97);
   box-shadow: 0 1px 0 var(--cta-ledge);
 }
 
+/* Compact tactile pill (segmented controls, menu items) */
+.press-pill {
+  transition:
+    transform 130ms var(--ease-out),
+    background-color 140ms var(--ease-subtle),
+    color 140ms var(--ease-subtle),
+    opacity 140ms var(--ease-subtle);
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.press-pill:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Pigment dollop tactile press & touch-gated hover */
+.dollop-btn {
+  touch-action: manipulation;
+  cursor: pointer;
+  transition: opacity 150ms var(--ease-subtle);
+}
+
+.dollop-svg {
+  transition: transform 130ms var(--ease-out);
+}
+
+.dollop-btn:active:not(:disabled) .dollop-svg {
+  transform: scale(0.96);
+}
+
+/* Touch-gated hover effects — zero sticky hover on iOS/Android */
+@media (hover: hover) and (pointer: fine) {
+  .tactile-btn:hover:not(:disabled) {
+    transform: translateY(-0.5px);
+  }
+
+  .tactile-btn:hover:active:not(:disabled) {
+    transform: translateY(1.5px) scale(0.97);
+  }
+
+  .dollop-btn:hover:not(:disabled) .dollop-svg {
+    transform: scale(1.04);
+  }
+
+  .dollop-btn:hover:active:not(:disabled) .dollop-svg {
+    transform: scale(0.96);
+  }
+
+  .menu-item-hover:hover {
+    background-color: var(--studio-surface-muted);
+  }
+}
+
+/* Tactile floating cards & sheets — subtle layered shadows + hairline structure */
 .tactile-card {
   background-color: var(--studio-surface);
-  border: 2px solid var(--studio-border);
-  box-shadow: 0 4px 0 var(--studio-ledge);
+  border: 1px solid var(--studio-hairline);
+  box-shadow: var(--shadow-float);
+}
+
+.tactile-sheet {
+  background-color: var(--studio-surface);
+  border: 1px solid var(--studio-hairline);
+  box-shadow: var(--shadow-sheet);
 }
 
 /* Strictly neutral Color-Critical Island — zero colored glows or ambient tints */
 .color-island {
   background-color: var(--island-mat);
-  border: 2px solid var(--studio-border);
-  box-shadow: 0 4px 0 var(--studio-ledge);
+  border: 1.5px solid var(--studio-border);
+  box-shadow: var(--shadow-island);
 }
 
+/* Origin-aware TopBar popovers (160ms enter / 130ms exit, scale(0.94) -> 1) */
+.studio-popover {
+  background-color: var(--studio-surface);
+  border: 1px solid var(--studio-hairline);
+  box-shadow: var(--shadow-float);
+  opacity: 0;
+  transform: scale(0.94) translateY(-4px);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 130ms var(--ease-out),
+    transform 130ms var(--ease-out),
+    visibility 0ms linear 130ms;
+}
+
+.studio-popover[data-open='true'] {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out),
+    visibility 0ms linear 0ms;
+}
+
+.studio-popover-left {
+  transform-origin: top left;
+}
+
+.studio-popover-right {
+  transform-origin: top right;
+}
+
+/* Interruptible backdrop fade */
+.studio-backdrop {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition:
+    opacity 140ms var(--ease-out),
+    visibility 0ms linear 140ms;
+}
+
+.studio-backdrop[data-open='true'] {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transition:
+    opacity 180ms var(--ease-out),
+    visibility 0ms linear 0ms;
+}
+
+/* Vaul-inspired bottom sheet (percentage-based offscreen rest, <300ms) */
+.studio-sheet {
+  transform: translateY(100%);
+  transition: transform 280ms var(--ease-drawer);
+  will-change: transform;
+}
+
+.studio-sheet[data-open='true'] {
+  transform: translateY(0);
+}
+
+.studio-sheet[data-closing='true'] {
+  transform: translateY(100%);
+  transition: transform 220ms var(--ease-drawer);
+}
+
+.studio-sheet[data-dragging='true'] {
+  transition: none;
+}
+
+/* Floating label pill above pigment tray */
+.tray-label-pill {
+  background-color: var(--studio-surface);
+  color: var(--studio-ink);
+  border: 1px solid var(--studio-hairline);
+  box-shadow: var(--shadow-float);
+  opacity: 0;
+  transform: translateX(-50%) scale(0.94) translateY(3px);
+  transition:
+    opacity 130ms var(--ease-out),
+    transform 130ms var(--ease-out);
+}
+
+.tray-label-pill[data-visible='true'] {
+  opacity: 1;
+  transform: translateX(-50%) scale(1) translateY(0);
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 150ms var(--ease-out);
+}
+
+/* Non-blocking Sonner-inspired toast pill */
+.studio-toast-pill {
+  background-color: var(--studio-surface);
+  color: var(--studio-ink);
+  border: 1px solid var(--studio-hairline);
+  box-shadow: var(--shadow-float);
+  opacity: 0;
+  transform: translateY(calc(100% + 18px)) scale(0.96);
+  transition:
+    transform 240ms var(--ease-out),
+    opacity 190ms var(--ease-out);
+  will-change: transform, opacity;
+}
+
+.studio-toast-pill[data-visible='true'] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.studio-toast-pill[data-dragging='true'] {
+  transition: none;
+}
+
+/* Earned micro-animations (triggered strictly on user action, zero idle motion) */
 @keyframes dollop-squish {
   0% {
     transform: scale(1, 1);
   }
   30% {
-    transform: scale(1.16, 0.84) translateY(2px);
+    transform: scale(1.12, 0.88) translateY(1.5px);
   }
   65% {
-    transform: scale(0.94, 1.07) translateY(-1px);
+    transform: scale(0.96, 1.05) translateY(-0.5px);
   }
   100% {
     transform: scale(1, 1);
@@ -184,13 +414,13 @@ body,
 }
 
 .animate-dollop-squish {
-  animation: dollop-squish 260ms cubic-bezier(0.22, 1.4, 0.36, 1);
+  animation: dollop-squish 240ms var(--ease-out);
 }
 
 @keyframes float-up-fade {
   0% {
     opacity: 0;
-    transform: translate(-50%, 6px) scale(0.92);
+    transform: translate(-50%, 6px) scale(0.94);
   }
   20% {
     opacity: 1;
@@ -207,32 +437,17 @@ body,
 }
 
 .animate-float-up {
-  animation: float-up-fade 680ms ease-out forwards;
-}
-
-@keyframes sheet-slide-up {
-  from {
-    opacity: 0;
-    transform: translateY(28px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-sheet-up {
-  animation: sheet-slide-up 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: float-up-fade 640ms var(--ease-out) forwards;
 }
 
 @keyframes stamp-pop {
   0% {
     opacity: 0;
-    transform: scale(1.32) rotate(-5deg);
+    transform: scale(1.24) rotate(-4deg);
   }
   70% {
     opacity: 1;
-    transform: scale(0.96) rotate(-2deg);
+    transform: scale(0.97) rotate(-2deg);
   }
   100% {
     opacity: 1;
@@ -241,7 +456,7 @@ body,
 }
 
 .animate-stamp-pop {
-  animation: stamp-pop 340ms cubic-bezier(0.22, 1.4, 0.36, 1) forwards;
+  animation: stamp-pop 280ms cubic-bezier(0.22, 1.3, 0.36, 1) forwards;
 }
 
 @keyframes tray-shake {
@@ -249,38 +464,121 @@ body,
     transform: translateX(0);
   }
   20% {
-    transform: translateX(-5px);
+    transform: translateX(-4px);
   }
   40% {
-    transform: translateX(5px);
+    transform: translateX(4px);
   }
   60% {
-    transform: translateX(-3px);
+    transform: translateX(-2.5px);
   }
   80% {
-    transform: translateX(3px);
+    transform: translateX(2.5px);
   }
 }
 
 .animate-tray-shake {
-  animation: tray-shake 280ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+  animation: tray-shake 240ms var(--ease-out);
 }
 
 @keyframes flying-drop-arc {
   0% {
     opacity: 0.98;
-    transform: translate3d(0, 0, 0) scale(1.05);
+    transform: translate3d(0, 0, 0) scale(1.04);
   }
   48% {
     opacity: 1;
-    transform: translate3d(calc(var(--dx) * 0.5), calc(var(--dy) * 0.5 - 38px), 0) scale(1.18);
+    transform: translate3d(calc(var(--dx) * 0.5), calc(var(--dy) * 0.5 - 36px), 0) scale(1.14);
   }
   100% {
-    opacity: 0.18;
-    transform: translate3d(var(--dx), var(--dy), 0) scale(0.72);
+    opacity: 0.16;
+    transform: translate3d(var(--dx), var(--dy), 0) scale(0.74);
   }
 }
 
 .animate-flying-drop {
-  animation: flying-drop-arc 220ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  animation: flying-drop-arc 210ms var(--ease-out) forwards;
+}
+
+/* Reduced motion: clean 160ms opacity crossfades, zero vestibular transform motion */
+@media (prefers-reduced-motion: reduce) {
+  .tactile-btn,
+  .press-pill,
+  .dollop-svg {
+    transition:
+      opacity 160ms ease,
+      background-color 160ms ease,
+      color 160ms ease,
+      border-color 160ms ease !important;
+  }
+
+  .tactile-btn:active:not(:disabled),
+  .tactile-btn.is-pressed:not(:disabled),
+  .tactile-btn-primary:active:not(:disabled),
+  .press-pill:active:not(:disabled),
+  .dollop-btn:active:not(:disabled) .dollop-svg {
+    transform: none !important;
+  }
+
+  .studio-popover,
+  .studio-popover[data-open='true'] {
+    transform: none !important;
+    transition:
+      opacity 160ms ease,
+      visibility 0ms linear 160ms !important;
+  }
+
+  .studio-popover[data-open='true'] {
+    transition:
+      opacity 160ms ease,
+      visibility 0ms linear 0ms !important;
+  }
+
+  .studio-sheet,
+  .studio-sheet[data-open='true'],
+  .studio-sheet[data-closing='true'] {
+    transform: none !important;
+    opacity: 0;
+    transition: opacity 180ms ease !important;
+  }
+
+  .studio-sheet[data-open='true'] {
+    opacity: 1;
+  }
+
+  .studio-sheet[data-closing='true'] {
+    opacity: 0;
+  }
+
+  .studio-toast-pill,
+  .studio-toast-pill[data-visible='true'] {
+    transform: none !important;
+    transition: opacity 160ms ease !important;
+  }
+
+  .tray-label-pill,
+  .tray-label-pill[data-visible='true'] {
+    transform: translateX(-50%) !important;
+    transition: opacity 150ms ease !important;
+  }
+
+  .animate-dollop-squish,
+  .animate-tray-shake,
+  .animate-flying-drop {
+    animation: none !important;
+  }
+
+  .animate-stamp-pop,
+  .animate-float-up {
+    animation: reduced-fade-in 180ms ease forwards !important;
+  }
+
+  @keyframes reduced-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
 }

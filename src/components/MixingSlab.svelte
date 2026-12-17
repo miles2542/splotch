@@ -126,6 +126,16 @@
     }
   });
 
+  $effect(() => {
+    const parkedX = handedness === 'left' ? 0.14 : 0.86;
+    if (knifeParked && activePointerId === null) {
+      knifeX = parkedX;
+      knifeY = 0.86;
+    } else if (!knifeVisible && !knifeDragging) {
+      knifeX = parkedX;
+    }
+  });
+
   function getNormalizedCoords(ev: PointerEvent): { x: number; y: number } {
     if (!containerEl) return { x: 0.5, y: 0.5 };
     const rect = containerEl.getBoundingClientRect();
@@ -247,8 +257,8 @@
       class="pointer-events-none absolute inset-0 flex items-center justify-center p-6"
     >
       <div
-        class="rounded-full border-[1.5px] px-4 py-2 font-display text-[14px] font-extrabold shadow-sm"
-        style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
+        class="tactile-card rounded-full px-4 py-2 font-display text-[14px] font-extrabold"
+        style="color: var(--studio-ink);"
       >
         Tap paint, swirl to match
       </div>
@@ -267,12 +277,12 @@
   <!-- Subtle Inline Mix-Readiness Indicator -->
   {#if showReadiness}
     <div
-      class="pointer-events-none absolute bottom-2.5 left-3 flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold backdrop-blur-[2px] transition-opacity duration-200"
-      style="background-color: rgba(24, 26, 30, 0.42); color: #FAF8F5;"
+      class="pointer-events-none absolute bottom-2.5 left-3 flex min-w-[104px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold backdrop-blur-[2px]"
+      style="background-color: rgba(24, 26, 30, 0.44); color: #FAF8F5; transition: opacity 160ms var(--ease-subtle);"
     >
       <span
-        class="inline-block h-2 w-2 rounded-full transition-colors duration-200"
-        style:background-color={isReady ? '#4ADE80' : '#FBBF24'}
+        class="inline-block h-2 w-2 shrink-0 rounded-full"
+        style="background-color: {isReady ? '#4ADE80' : '#FBBF24'}; transition: background-color 160ms var(--ease-subtle);"
       ></span>
       <span>{isReady ? 'Blended' : 'Swirl to blend'}</span>
     </div>
@@ -281,8 +291,8 @@
   <!-- Replaying Optimal Mix Banner -->
   {#if isReplayingOptimal}
     <div
-      class="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border-2 px-3.5 py-1 font-display text-xs font-extrabold"
-      style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
+      class="tactile-card pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full px-3.5 py-1 font-display text-xs font-extrabold"
+      style="color: var(--studio-ink);"
     >
       Studio Optimal Replay…
     </div>
@@ -291,8 +301,8 @@
   <!-- Toss Half Floating Feedback -->
   {#if showTossBadge}
     <div
-      class="animate-float-up pointer-events-none absolute left-1/2 top-1/2 z-20 rounded-full border-2 px-3 py-1 font-display text-sm font-black"
-      style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
+      class="tactile-card animate-float-up pointer-events-none absolute left-1/2 top-1/2 z-20 rounded-full px-3 py-1 font-display text-sm font-black tabular-nums"
+      style="color: var(--studio-ink);"
     >
       −50% Tossed
     </div>
@@ -301,11 +311,9 @@
   <!-- Sleek Animated Stainless-and-Wood SVG Palette Knife Overlay -->
   {#if knifeVisible && !isReplayingOptimal}
     <div
-      class="pointer-events-none absolute z-10 will-change-transform {knifeParked
-        ? 'transition-[left,top,opacity,transform] duration-300 ease-out'
-        : 'transition-opacity duration-150'}"
+      class="pointer-events-none absolute z-10 will-change-transform"
       data-knife-parked={knifeParked ? 'true' : 'false'}
-      style="left: {(knifeX * 100).toFixed(2)}%; top: {(knifeY * 100).toFixed(2)}%; opacity: {knifeDragging ? 0.96 : knifeParked ? 0.16 : 0.62}; transform: {knifeTransform()};"
+      style="left: {(knifeX * 100).toFixed(2)}%; top: {(knifeY * 100).toFixed(2)}%; opacity: {knifeDragging ? 0.96 : knifeParked ? 0.16 : 0.62}; transform: {knifeTransform()}; transition: {knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 220ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
     >
       <svg
         width="108"
