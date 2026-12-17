@@ -10,73 +10,79 @@
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-subtle: ease;
 
-  /* Light mode — warm studio porcelain */
-  --studio-bg: #F4F2EE;
-  --studio-surface: #FAF8F5;
-  --studio-surface-muted: #EBE7E0;
-  --studio-ink: #3A3530;
-  --studio-ink-muted: #6E675F;
-  --studio-border: #3A3530;
-  --studio-ledge: #3A3530;
-  --studio-hairline: oklch(0 0 0 / 0.09);
+  /* Light mode — warm ceramic & studio stone */
+  --studio-bg: #F3EFE8;
+  --studio-surface: #FCFBF8;
+  --studio-surface-muted: #EAE4DA;
+  --studio-ink: #2D2824;
+  --studio-ink-muted: #6F675E;
+  --studio-border: rgba(58, 50, 42, 0.18);
+  --studio-ledge: #D5CDC0;
+  --studio-hairline: rgba(58, 50, 42, 0.11);
 
   /* Layered low-alpha elevation shadows */
   --shadow-float:
-    0 1px 2px rgba(38, 35, 32, 0.06),
-    0 8px 22px -4px rgba(38, 35, 32, 0.13),
-    0 0 0 1px oklch(0 0 0 / 0.08);
+    0 1px 2px rgba(42, 35, 28, 0.06),
+    0 10px 26px -6px rgba(42, 35, 28, 0.14),
+    0 0 0 1px rgba(58, 50, 42, 0.09);
   --shadow-sheet:
-    0 -2px 6px rgba(38, 35, 32, 0.06),
-    0 -12px 32px -4px rgba(38, 35, 32, 0.16),
-    0 0 0 1px oklch(0 0 0 / 0.08);
+    0 -2px 6px rgba(42, 35, 28, 0.06),
+    0 -14px 36px -6px rgba(42, 35, 28, 0.16),
+    0 0 0 1px rgba(58, 50, 42, 0.09);
   --shadow-island:
-    0 3px 0 var(--studio-ledge),
-    0 8px 20px -8px rgba(38, 35, 32, 0.12);
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 2px 0 rgba(188, 178, 164, 0.75),
+    0 10px 24px -10px rgba(42, 35, 28, 0.14);
 
-  /* Shared Neutral Color-Critical Island (light) */
+  /* Shared Neutral Color-Critical Island (light — strictly neutral ceramic) */
   --island-mat: #EFECE6;
   --island-slab: #EFECE6;
-  --island-ink: #2A2724;
-  --island-ink-muted: #66615A;
-  --island-hairline: rgba(58, 53, 48, 0.12);
+  --island-ink: #2B2723;
+  --island-ink-muted: #68625B;
+  --island-hairline: rgba(58, 53, 48, 0.11);
 
-  /* Primary CTA */
-  --cta-bg: #262320;
-  --cta-fg: #FAF8F5;
-  --cta-border: #262320;
-  --cta-ledge: #0E0D0C;
+  /* Primary CTA — deep warm studio ink */
+  --cta-bg: #2B2622;
+  --cta-fg: #FAF8F4;
+  --cta-border: #221E1B;
+  --cta-ledge: #13110F;
+  --cta-sheen: rgba(255, 255, 255, 0.14);
 
-  /* Secondary pill */
-  --btn-bg: #FAF8F5;
-  --btn-fg: #3A3530;
-  --btn-ledge: #3A3530;
+  /* Secondary ceramic pill */
+  --btn-bg: #FCFBF8;
+  --btn-fg: #2D2824;
+  --btn-border: rgba(58, 50, 42, 0.16);
+  --btn-ledge: #D8D0C4;
+  --btn-sheen: rgba(255, 255, 255, 0.86);
+  --btn-ambient: rgba(42, 35, 28, 0.08);
 
   /* Tray ledge */
-  --tray-bg: transparent;
+  --tray-bg: rgba(234, 228, 218, 0.45);
 }
 
 [data-theme='dark'] {
-  /* Dark mode — cozy low-glare charcoal (never #000000) */
-  --studio-bg: #181A1E;
-  --studio-surface: #23262D;
-  --studio-surface-muted: #2B2F38;
-  --studio-ink: #F2F0EC;
-  --studio-ink-muted: #A4A9B4;
-  --studio-border: #4A4F5B;
-  --studio-ledge: #0E1014;
-  --studio-hairline: oklch(1 0 0 / 0.10);
+  /* Dark mode — calm warm studio charcoal (never cool SaaS navy or #000000) */
+  --studio-bg: #1B1A19;
+  --studio-surface: #252422;
+  --studio-surface-muted: #302E2B;
+  --studio-ink: #F2EFE9;
+  --studio-ink-muted: #A9A39A;
+  --studio-border: rgba(255, 248, 238, 0.14);
+  --studio-ledge: #11100F;
+  --studio-hairline: rgba(255, 248, 238, 0.09);
 
   --shadow-float:
-    0 1px 2px rgba(0, 0, 0, 0.28),
-    0 10px 26px -4px rgba(0, 0, 0, 0.44),
-    0 0 0 1px oklch(1 0 0 / 0.10);
+    0 1px 2px rgba(0, 0, 0, 0.30),
+    0 12px 28px -6px rgba(0, 0, 0, 0.48),
+    0 0 0 1px rgba(255, 248, 238, 0.09);
   --shadow-sheet:
-    0 -2px 8px rgba(0, 0, 0, 0.28),
-    0 -14px 36px -4px rgba(0, 0, 0, 0.5),
-    0 0 0 1px oklch(1 0 0 / 0.10);
+    0 -2px 8px rgba(0, 0, 0, 0.30),
+    0 -16px 38px -6px rgba(0, 0, 0, 0.54),
+    0 0 0 1px rgba(255, 248, 238, 0.09);
   --shadow-island:
-    0 3px 0 var(--studio-ledge),
-    0 10px 24px -8px rgba(0, 0, 0, 0.38);
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 2px 0 #11100F,
+    0 12px 26px -10px rgba(0, 0, 0, 0.45);
 
   /* Shared Neutral Color-Critical Island — Munsell N5 Mid-Gray default */
   --island-mat: #777777;
@@ -85,19 +91,23 @@
   --island-ink-muted: rgba(255, 255, 255, 0.8);
   --island-hairline: rgba(255, 255, 255, 0.16);
 
-  /* Primary CTA in dark mode */
-  --cta-bg: #F4F2EE;
-  --cta-fg: #181A1E;
-  --cta-border: #4A4F5B;
-  --cta-ledge: #0D0F13;
+  /* Primary CTA in dark mode — warm studio porcelain */
+  --cta-bg: #EFECE5;
+  --cta-fg: #1C1A18;
+  --cta-border: rgba(255, 255, 255, 0.24);
+  --cta-ledge: #0E0D0C;
+  --cta-sheen: rgba(255, 255, 255, 0.72);
 
-  /* Secondary pill */
-  --btn-bg: #24272E;
-  --btn-fg: #F2F0EC;
-  --btn-ledge: #0E1014;
+  /* Secondary studio stone pill */
+  --btn-bg: #2A2826;
+  --btn-fg: #F2EFE9;
+  --btn-border: rgba(255, 248, 238, 0.13);
+  --btn-ledge: #131211;
+  --btn-sheen: rgba(255, 255, 255, 0.07);
+  --btn-ambient: rgba(0, 0, 0, 0.28);
 
   /* Tray ledge */
-  --tray-bg: #20232A;
+  --tray-bg: rgba(37, 36, 34, 0.72);
 }
 
 [data-theme='dark'][data-dark-mat='dim_slate'] {
@@ -160,19 +170,22 @@ a:focus-visible,
   height: 100%;
 }
 
-/* Tactile Indie-Craft Button — warm ink edge + press-ledge + 0.97 active scale */
+/* Tactile Ceramic Studio Button — soft porcelain sheen + subtle press-ledge */
 .tactile-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.42rem;
+  gap: 0.38rem;
   font-family: var(--font-display);
   font-weight: 800;
   background-color: var(--btn-bg);
   color: var(--btn-fg);
-  border: 1.5px solid var(--studio-border);
-  box-shadow: 0 2.5px 0 var(--btn-ledge);
+  border: 1px solid var(--btn-border);
+  box-shadow:
+    inset 0 1px 0 var(--btn-sheen),
+    0 2px 0 var(--btn-ledge),
+    0 3px 8px -2px var(--btn-ambient);
   transition:
     transform 130ms var(--ease-out),
     box-shadow 130ms var(--ease-out),
@@ -185,26 +198,37 @@ a:focus-visible,
 
 .tactile-btn:active:not(:disabled),
 .tactile-btn.is-pressed:not(:disabled) {
-  transform: translateY(1.5px) scale(0.97);
-  box-shadow: 0 1px 0 var(--btn-ledge);
+  transform: translateY(1.5px) scale(0.975);
+  box-shadow:
+    inset 0 1px 0 var(--btn-sheen),
+    0 0.5px 0 var(--btn-ledge),
+    0 1px 3px -1px var(--btn-ambient);
 }
 
 .tactile-btn:disabled {
   opacity: 0.42;
   cursor: not-allowed;
-  box-shadow: 0 1.5px 0 var(--btn-ledge);
+  box-shadow:
+    inset 0 1px 0 var(--btn-sheen),
+    0 1px 0 var(--btn-ledge);
 }
 
 .tactile-btn-primary {
   background-color: var(--cta-bg);
   color: var(--cta-fg);
   border-color: var(--cta-border);
-  box-shadow: 0 2.5px 0 var(--cta-ledge);
+  box-shadow:
+    inset 0 1px 0 var(--cta-sheen),
+    0 2.5px 0 var(--cta-ledge),
+    0 6px 14px -4px var(--btn-ambient);
 }
 
 .tactile-btn-primary:active:not(:disabled) {
-  transform: translateY(1.5px) scale(0.97);
-  box-shadow: 0 1px 0 var(--cta-ledge);
+  transform: translateY(1.5px) scale(0.975);
+  box-shadow:
+    inset 0 1px 0 var(--cta-sheen),
+    0 0.5px 0 var(--cta-ledge),
+    0 2px 6px -2px var(--btn-ambient);
 }
 
 /* Compact tactile pill (segmented controls, menu items) */
@@ -273,10 +297,10 @@ a:focus-visible,
   box-shadow: var(--shadow-sheet);
 }
 
-/* Strictly neutral Color-Critical Island — zero colored glows or ambient tints */
+/* Strictly neutral Color-Critical Island — ceramic bezel, zero colored glows */
 .color-island {
   background-color: var(--island-mat);
-  border: 1.5px solid var(--studio-border);
+  border: 1px solid var(--studio-border);
   box-shadow: var(--shadow-island);
 }
 
@@ -402,11 +426,11 @@ a:focus-visible,
   0% {
     transform: scale(1, 1);
   }
-  30% {
-    transform: scale(1.12, 0.88) translateY(1.5px);
+  26% {
+    transform: scale(1.16, 0.84) translateY(2px);
   }
-  65% {
-    transform: scale(0.96, 1.05) translateY(-0.5px);
+  62% {
+    transform: scale(0.94, 1.08) translateY(-1.5px);
   }
   100% {
     transform: scale(1, 1);
@@ -414,7 +438,7 @@ a:focus-visible,
 }
 
 .animate-dollop-squish {
-  animation: dollop-squish 240ms var(--ease-out);
+  animation: dollop-squish 230ms var(--ease-out);
 }
 
 @keyframes float-up-fade {
@@ -481,23 +505,56 @@ a:focus-visible,
   animation: tray-shake 240ms var(--ease-out);
 }
 
-@keyframes flying-drop-arc {
+@keyframes squeeze-extrude-drop {
   0% {
-    opacity: 0.98;
-    transform: translate3d(0, 0, 0) scale(1.04);
+    opacity: 0.96;
+    transform: translate3d(0, 2px, 0) scale(0.68, 1.38);
   }
-  48% {
+  24% {
     opacity: 1;
-    transform: translate3d(calc(var(--dx) * 0.5), calc(var(--dy) * 0.5 - 36px), 0) scale(1.14);
+    transform: translate3d(calc(var(--dx) * 0.22), calc(var(--dy) * 0.22 - 26px), 0)
+      scale(0.86, 1.24);
+  }
+  66% {
+    opacity: 1;
+    transform: translate3d(calc(var(--dx) * 0.78), calc(var(--dy) * 0.78 - 18px), 0)
+      scale(1.04, 0.98);
+  }
+  92% {
+    opacity: 0.95;
+    transform: translate3d(var(--dx), var(--dy), 0) scale(1.24, 0.78);
   }
   100% {
-    opacity: 0.16;
-    transform: translate3d(var(--dx), var(--dy), 0) scale(0.74);
+    opacity: 0;
+    transform: translate3d(var(--dx), var(--dy), 0) scale(1.12, 0.88);
   }
 }
 
-.animate-flying-drop {
-  animation: flying-drop-arc 210ms var(--ease-out) forwards;
+.animate-extrude-drop {
+  animation: squeeze-extrude-drop 215ms cubic-bezier(0.22, 0.9, 0.34, 1) forwards;
+}
+
+@keyframes plop-settle {
+  0% {
+    opacity: 0.92;
+    transform: translate(-50%, -50%) scale(0.72, 1.18);
+  }
+  38% {
+    opacity: 0.88;
+    transform: translate(-50%, -50%) scale(1.22, 0.82);
+  }
+  72% {
+    opacity: 0.48;
+    transform: translate(-50%, -50%) scale(0.97, 1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.04, 0.98);
+  }
+}
+
+.animate-plop-settle {
+  animation: plop-settle 240ms var(--ease-out) forwards;
 }
 
 /* Reduced motion: clean 160ms opacity crossfades, zero vestibular transform motion */
@@ -564,7 +621,8 @@ a:focus-visible,
 
   .animate-dollop-squish,
   .animate-tray-shake,
-  .animate-flying-drop {
+  .animate-extrude-drop,
+  .animate-plop-settle {
     animation: none !important;
   }
 

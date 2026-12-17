@@ -10,8 +10,10 @@ import {
   getDailyNumber,
   getDailyTarget,
   getIslandSurfaceHex,
+  loadPersistedState,
   parseChallengeFromSearch,
   recordRoundResult,
+  savePersistedState,
 } from '../gameState';
 import { buildSpoilerFreeShareText } from '../shareCard';
 
@@ -132,5 +134,57 @@ describe('Splotch Studio UI Libs', () => {
 
     const afterUndoClear = undo(afterClear);
     expect(computeClosenessArc(afterUndoClear.history, targetHex)).toEqual(beforeToss);
+  });
+
+  it('defaults to light theme on first visit even when prefers-color-scheme is dark, while respecting saved dark preference', () => {
+    const origWindow = globalThis.window;
+    const origStorage = globalThis.localStorage;
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: () => null,
+      length: 0,
+    } as Storage;
+
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+          matchMedia: () => ({ matches: true }),
+        },
+      });
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: mockStorage,
+      });
+
+      const fresh = createDefaultState();
+      expect(fresh.settings.theme).toBe('light');
+      expect(loadPersistedState().settings.theme).toBe('light');
+
+      savePersistedState({
+        ...fresh,
+        settings: { ...fresh.settings, theme: 'dark' },
+      });
+      expect(loadPersistedState().settings.theme).toBe('dark');
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: origWindow,
+      });
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: origStorage,
+      });
+    }
   });
 });

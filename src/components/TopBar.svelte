@@ -240,32 +240,32 @@
         aria-hidden={!studioMenuOpen}
         inert={!studioMenuOpen}
         data-open={studioMenuOpen ? 'true' : 'false'}
-        class="studio-popover studio-popover-right absolute right-0 top-12 z-50 max-h-[82dvh] w-[min(304px,calc(100vw-28px))] overflow-y-auto rounded-[24px] p-3"
+        class="studio-popover studio-popover-right absolute right-0 top-12 z-50 max-h-[82dvh] w-[min(308px,calc(100vw-28px))] overflow-y-auto rounded-[24px] p-3.5"
       >
-        <!-- Splotch Logo Header (cleanly placed in menu, never crowding active play) -->
-        <div class="flex flex-col items-center pb-2">
+        <!-- Splotch Logo Header -->
+        <div class="flex flex-col items-center pb-2.5">
           <img
             src="/assets/splotch-logo.webp"
             alt="Splotch"
-            class="h-10 w-auto object-contain"
+            class="h-9 w-auto object-contain"
             loading="eager"
           />
-          <p class="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.07em] opacity-60">
+          <p class="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] opacity-55">
             Real Pigment Studio
           </p>
         </div>
 
-        <div class="space-y-2.5 border-t pt-2.5" style="border-color: var(--studio-hairline);">
+        <div class="space-y-2.5 border-t pt-3" style="border-color: var(--studio-hairline);">
           <!-- Theme -->
           <div class="flex items-center justify-between gap-2">
-            <span class="font-display text-sm font-extrabold">Studio Light</span>
+            <span class="font-display text-[13.5px] font-extrabold">Studio Light</span>
             <div
               class="grid grid-cols-2 rounded-full border p-0.5"
               style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
             >
               <button
                 type="button"
-                class="press-pill min-w-[58px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
                 style:background-color={theme === 'light' ? 'var(--cta-bg)' : 'transparent'}
                 style:color={theme === 'light' ? 'var(--cta-fg)' : 'var(--studio-ink)'}
                 onclick={() => {
@@ -277,7 +277,7 @@
               </button>
               <button
                 type="button"
-                class="press-pill min-w-[58px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
                 style:background-color={theme === 'dark' ? 'var(--cta-bg)' : 'transparent'}
                 style:color={theme === 'dark' ? 'var(--cta-fg)' : 'var(--studio-ink)'}
                 onclick={() => {
@@ -291,10 +291,13 @@
           </div>
 
           <!-- Dark Mat Neutrality Toggle (1-tap N5 vs Dim Slate) -->
-          <div class="flex items-center justify-between gap-2">
+          <div
+            class="flex items-center justify-between gap-2 transition-opacity duration-150"
+            style:opacity={theme === 'dark' ? 1 : 0.62}
+          >
             <div class="min-w-0">
-              <div class="font-display text-sm font-extrabold">Dark Mat</div>
-              <div class="text-[11px] opacity-65">Neutral surround</div>
+              <div class="font-display text-[13.5px] font-extrabold leading-tight">Dark Mat</div>
+              <div class="text-[10.5px] opacity-65">Neutral surround</div>
             </div>
             <div
               class="grid shrink-0 grid-cols-2 rounded-full border p-0.5"
@@ -329,14 +332,14 @@
 
           <!-- Knife Handedness -->
           <div class="flex items-center justify-between gap-2">
-            <span class="font-display text-sm font-extrabold">Palette Knife</span>
+            <span class="font-display text-[13.5px] font-extrabold">Palette Knife</span>
             <div
               class="grid grid-cols-2 rounded-full border p-0.5"
               style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
             >
               <button
                 type="button"
-                class="press-pill min-w-[58px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
                 style:background-color={handedness === 'left' ? 'var(--cta-bg)' : 'transparent'}
                 style:color={handedness === 'left' ? 'var(--cta-fg)' : 'var(--studio-ink)'}
                 onclick={() => {
@@ -348,7 +351,7 @@
               </button>
               <button
                 type="button"
-                class="press-pill min-w-[58px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
                 style:background-color={handedness === 'right' ? 'var(--cta-bg)' : 'transparent'}
                 style:color={handedness === 'right' ? 'var(--cta-fg)' : 'var(--studio-ink)'}
                 onclick={() => {
@@ -361,25 +364,43 @@
             </div>
           </div>
 
-          <!-- Sound Toggle -->
+          <!-- Sound Toggle (uniform studio segmented control) -->
           <div class="flex items-center justify-between gap-2">
-            <span class="font-display text-sm font-extrabold">Studio Sound</span>
-            <button
-              type="button"
-              class="tactile-btn hit-target-44 h-8 min-w-[88px] rounded-full px-3 text-xs"
-              onclick={() => {
-                onToggleMuted();
-              }}
+            <span class="font-display text-[13.5px] font-extrabold">Studio Sound</span>
+            <div
+              class="grid grid-cols-2 rounded-full border p-0.5"
+              style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
             >
-              {muted ? 'Muted' : 'Sound On'}
-            </button>
+              <button
+                type="button"
+                class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                style:background-color={!muted ? 'var(--cta-bg)' : 'transparent'}
+                style:color={!muted ? 'var(--cta-fg)' : 'var(--studio-ink)'}
+                onclick={() => {
+                  if (muted) onToggleMuted();
+                }}
+              >
+                On
+              </button>
+              <button
+                type="button"
+                class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                style:background-color={muted ? 'var(--cta-bg)' : 'transparent'}
+                style:color={muted ? 'var(--cta-fg)' : 'var(--studio-ink)'}
+                onclick={() => {
+                  if (!muted) onToggleMuted();
+                }}
+              >
+                Muted
+              </button>
+            </div>
           </div>
         </div>
 
         <!-- Night Shift / True Tone Tip -->
         <div
-          class="mt-2.5 rounded-[12px] p-2.5 text-[11px] leading-snug"
-          style="background-color: var(--studio-surface-muted);"
+          class="mt-3 rounded-[14px] border p-2.5 text-[11px] leading-snug"
+          style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline);"
         >
           <span class="font-display font-extrabold">Color tip:</span>
           Night Shift &amp; True Tone warm your display and shift blues toward amber—pause them for
@@ -387,14 +408,14 @@
         </div>
 
         <!-- Concise Rules -->
-        <div class="mt-2.5 border-t pt-2 text-[11.5px] leading-snug" style="border-color: var(--studio-hairline);">
-          <div class="mb-1 font-display text-[10.5px] font-extrabold uppercase tracking-[0.07em] opacity-65">
+        <div class="mt-3 border-t pt-2.5 text-[11.5px] leading-snug" style="border-color: var(--studio-hairline);">
+          <div class="mb-1 font-display text-[10.5px] font-extrabold uppercase tracking-[0.07em] opacity-60">
             How to Mix
           </div>
-          <ul class="space-y-0.5 opacity-85">
+          <ul class="space-y-1 opacity-85">
             <li>• Tap dollops to drop up to <strong>10 dabs</strong> onto the slab.</li>
             <li>• Drag to swirl real Kubelka-Munk pigment, then tap <strong>Done</strong>.</li>
-            <li>• Use <strong>½ Toss Half</strong> for micro-tints; hold <strong>Undo</strong> to clear.</li>
+            <li>• Blend before <strong>½ Toss Half</strong>; hold <strong>Undo</strong> to clear.</li>
           </ul>
         </div>
       </div>

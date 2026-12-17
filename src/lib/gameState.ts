@@ -227,15 +227,10 @@ export function buildChallengeUrl(
 }
 
 export function createDefaultState(): PersistedSplotchState {
-  const prefersDark =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
-
   return {
     version: 1,
     settings: {
-      theme: prefersDark ? 'dark' : 'light',
+      theme: 'light',
       darkMat: 'munsell_n5',
       handedness: 'right',
       muted: false,

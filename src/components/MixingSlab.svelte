@@ -1,21 +1,30 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { SlabEngine, type RgbTuple } from '../engine/slab';
+  import { SlabEngine, type RgbTuple, type SwirlReplayFrame } from '../engine/slab';
   import type { Handedness } from '../lib/gameState';
   import { audioBridge } from '../lib/audioBridge';
+  import { STUDIO_ASSETS } from '../lib/studioAssets';
+
+  export interface SlabPlopEvent {
+    id: number;
+    x: number;
+    y: number;
+    hex: string;
+  }
 
   interface Props {
     slab: SlabEngine;
     surfaceHex: string;
     handedness: Handedness;
     isEmpty: boolean;
-    dabCount: number;
-    mixProgress: number;
     showOnboarding: boolean;
     tossPulseKey: number;
     isReplayingOptimal: boolean;
-    onMixProgressChange: (progress: number) => void;
+    replayKnifePose?: SwirlReplayFrame | null;
+    plopEvents?: readonly SlabPlopEvent[];
+    onBlendedChange: (isBlended: boolean) => void;
     onFirstInteraction: () => void;
+    onSlabEl?: (el: HTMLDivElement | null) => void;
   }
 
   let {
@@ -23,13 +32,14 @@
     surfaceHex,
     handedness,
     isEmpty,
-    dabCount,
-    mixProgress,
     showOnboarding,
     tossPulseKey,
     isReplayingOptimal,
-    onMixProgressChange,
+    replayKnifePose = null,
+    plopEvents = [],
+    onBlendedChange,
     onFirstInteraction,
+    onSlabEl,
   }: Props = $props();
 
   let containerEl: HTMLDivElement | undefined = $state();
@@ -49,7 +59,6 @@
   let lastBladeX = 0;
   let lastBladeY = 0;
   let lastTimeMs = 0;
-  let blendReady = $state(false);
 
   let showTossBadge = $state(false);
   let tossBadgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -82,20 +91,34 @@
     }
   }
 
+  const activeTipRgb = $derived<RgbTuple>(
+    isReplayingOptimal && replayKnifePose ? replayKnifePose.knifeTipRgb : knifeTipRgb,
+  );
   const knifeTipCss = $derived(
-    `rgb(${knifeTipRgb[0]}, ${knifeTipRgb[1]}, ${knifeTipRgb[2]})`,
+    `rgb(${activeTipRgb[0]}, ${activeTipRgb[1]}, ${activeTipRgb[2]})`,
   );
 
-  // Show mix-readiness pill only when 2+ dabs are on slab and not replaying
-  const showReadiness = $derived(!isEmpty && dabCount >= 2 && !isReplayingOptimal);
-  const isReady = $derived(blendReady);
+  const replayHandlePose = $derived.by(() => {
+    if (!isReplayingOptimal || !replayKnifePose) return null;
+    const refPose = slab.resolveBladeTip(0.5, 0.5, handedness);
+    const offsetX = refPose.bladeX - 0.5;
+    const offsetY = refPose.bladeY - 0.5;
+    const handleX = Math.max(0.04, Math.min(0.96, replayKnifePose.bladeX - offsetX));
+    const handleY = Math.max(0.04, Math.min(0.96, replayKnifePose.bladeY - offsetY));
+    const tiltDeg = Math.max(-16, Math.min(16, Math.cos(replayKnifePose.angle) * 14));
+    return { x: handleX, y: handleY, tiltDeg };
+  });
+
+  const showKnifeOverlay = $derived(
+    (isReplayingOptimal && replayHandlePose !== null) || (!isReplayingOptimal && knifeVisible),
+  );
+  const displayKnifeX = $derived(replayHandlePose ? replayHandlePose.x : knifeX);
+  const displayKnifeY = $derived(replayHandlePose ? replayHandlePose.y : knifeY);
+  const displayKnifeTilt = $derived(replayHandlePose ? replayHandlePose.tiltDeg : knifeTiltDeg);
+  const displayKnifeActive = $derived(replayHandlePose !== null || knifeDragging);
 
   $effect(() => {
-    // Re-sync true homogeneity readiness whenever dabCount, isEmpty, or mixProgress changes
-    void dabCount;
-    void isEmpty;
-    void mixProgress;
-    blendReady = slab.isBlended();
+    onSlabEl?.(containerEl ?? null);
   });
 
   $effect(() => {
@@ -204,8 +227,7 @@
       const angle = Math.atan2(dy, dx);
 
       slab.strokeKnife(lastBladeX, lastBladeY, pose.bladeX, pose.bladeY, speed, angle);
-      onMixProgressChange(slab.getBlendProgress());
-      blendReady = slab.isBlended();
+      onBlendedChange(slab.isBlended());
       knifeTipRgb = slab.getKnifeTipColor();
 
       // Subtle springy wrist tilt along horizontal travel
@@ -238,8 +260,7 @@
     knifeTiltDeg = 0;
     clearScrapeIdleTimer();
     const state = slab.endStroke();
-    onMixProgressChange(state.blendProgress);
-    blendReady = state.isBlended;
+    onBlendedChange(state.isBlended);
     audioBridge.onKnifeEnd();
     scheduleKnifePark();
   }
@@ -249,8 +270,8 @@
   const knifeTransform = $derived(() => {
     const flip = handedness === 'left' ? -1 : 1;
     const anchorX = handedness === 'left' ? -28 : -72;
-    const baseTilt = knifeTiltDeg * flip;
-    const scale = knifeDragging ? 1.0 : 0.94;
+    const baseTilt = displayKnifeTilt * flip;
+    const scale = displayKnifeActive ? 1.0 : 0.94;
     return `translate(${anchorX}%, -72%) scaleX(${flip}) rotate(${baseTilt.toFixed(1)}deg) scale(${scale})`;
   });
 </script>
@@ -296,24 +317,22 @@
     </div>
   {/if}
 
-  <!-- Subtle Inline Mix-Readiness Indicator -->
-  {#if showReadiness}
-    <div
-      class="pointer-events-none absolute bottom-2.5 left-3 flex min-w-[104px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold backdrop-blur-[2px]"
-      style="background-color: rgba(24, 26, 30, 0.44); color: #FAF8F5; transition: opacity 160ms var(--ease-subtle);"
-    >
-      <span
-        class="inline-block h-2 w-2 shrink-0 rounded-full"
-        style="background-color: {isReady ? '#4ADE80' : '#FBBF24'}; transition: background-color 160ms var(--ease-subtle);"
-      ></span>
-      <span>{isReady ? 'Blended' : 'Swirl to blend'}</span>
+  <!-- Tactile Plop-and-Settle Impasto Splash at Exact Dab Landing Coordinates -->
+  {#if plopEvents.length > 0}
+    <div class="pointer-events-none absolute inset-0 z-[5] overflow-hidden" aria-hidden="true">
+      {#each plopEvents as plop (plop.id)}
+        <span
+          class="animate-plop-settle absolute block h-11 w-11 rounded-full will-change-transform"
+          style="left: {(plop.x * 100).toFixed(2)}%; top: {(plop.y * 100).toFixed(2)}%; background: radial-gradient(circle at 38% 34%, rgba(255,255,255,0.42) 0%, {plop.hex} 34%, {plop.hex} 72%, rgba(0,0,0,0.16) 100%); box-shadow: 0 3px 8px rgba(0,0,0,0.18);"
+        ></span>
+      {/each}
     </div>
   {/if}
 
   <!-- Replaying Optimal Mix Banner -->
   {#if isReplayingOptimal}
     <div
-      class="tactile-card pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full px-3.5 py-1 font-display text-xs font-extrabold"
+      class="tactile-card pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full px-3.5 py-1 font-display text-xs font-extrabold whitespace-nowrap"
       style="color: var(--studio-ink);"
     >
       Studio Optimal Replay…
@@ -323,115 +342,124 @@
   <!-- Toss Half Floating Feedback -->
   {#if showTossBadge}
     <div
-      class="tactile-card animate-float-up pointer-events-none absolute left-1/2 top-1/2 z-20 rounded-full px-3 py-1 font-display text-sm font-black tabular-nums"
+      class="tactile-card animate-float-up pointer-events-none absolute left-1/2 top-1/2 z-20 rounded-full px-3 py-1 font-display text-sm font-black tabular-nums whitespace-nowrap"
       style="color: var(--studio-ink);"
     >
       −50% Tossed
     </div>
   {/if}
 
-  <!-- Sleek Animated Stainless-and-Wood SVG Palette Knife Overlay -->
-  {#if knifeVisible && !isReplayingOptimal}
+  <!-- Sleek Animated Palette Knife Overlay (user strokes + Watch Optimal replay; PNG-swappable via STUDIO_ASSETS.knife) -->
+  {#if showKnifeOverlay}
     <div
       class="pointer-events-none absolute z-10 will-change-transform"
-      data-knife-parked={knifeParked ? 'true' : 'false'}
-      style="left: {(knifeX * 100).toFixed(2)}%; top: {(knifeY * 100).toFixed(2)}%; opacity: {knifeDragging ? 0.96 : knifeParked ? 0.16 : 0.62}; transform: {knifeTransform()}; transition: {knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 220ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
+      data-knife-parked={!replayHandlePose && knifeParked ? 'true' : 'false'}
+      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeActive ? 0.96 : knifeParked ? 0.16 : 0.62}; transform: {knifeTransform()}; transition: {!replayHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 220ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
     >
-      <svg
-        width="108"
-        height="108"
-        viewBox="0 0 120 120"
-        fill="none"
-        class="drop-shadow-[0_6px_8px_rgba(0,0,0,0.26)]"
-      >
-        <defs>
-          <linearGradient id="splotch-steel" x1="12" y1="12" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#F1F3F6" />
-            <stop offset="45%" stop-color="#C8CED6" />
-            <stop offset="100%" stop-color="#8C939E" />
-          </linearGradient>
-          <linearGradient id="splotch-wood" x1="62" y1="62" x2="112" y2="112" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#D9AF7E" />
-            <stop offset="55%" stop-color="#BC8B58" />
-            <stop offset="100%" stop-color="#96683C" />
-          </linearGradient>
-        </defs>
-
-        <!-- Stainless steel trowel blade -->
-        <path
-          d="M15 15 C22 10, 35 15, 45 25 L55 37 C58 41, 56 47, 52 50 L49 52 C45 56, 39 58, 35 55 L23 45 C13 35, 9 22, 15 15 Z"
-          fill="url(#splotch-steel)"
-          stroke="#3A3530"
-          stroke-width="2.2"
-          stroke-linejoin="round"
+      {#if STUDIO_ASSETS.knife}
+        <img
+          src={STUDIO_ASSETS.knife}
+          alt=""
+          class="h-[108px] w-[108px] object-contain drop-shadow-[0_6px_8px_rgba(0,0,0,0.26)]"
+          draggable="false"
         />
+      {:else}
+        <svg
+          width="108"
+          height="108"
+          viewBox="0 0 120 120"
+          fill="none"
+          class="drop-shadow-[0_6px_8px_rgba(0,0,0,0.26)]"
+        >
+          <defs>
+            <linearGradient id="splotch-steel" x1="12" y1="12" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#F1F3F6" />
+              <stop offset="45%" stop-color="#C8CED6" />
+              <stop offset="100%" stop-color="#8C939E" />
+            </linearGradient>
+            <linearGradient id="splotch-wood" x1="62" y1="62" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#D9AF7E" />
+              <stop offset="55%" stop-color="#BC8B58" />
+              <stop offset="100%" stop-color="#96683C" />
+            </linearGradient>
+          </defs>
 
-        <!-- Dynamic Paint Smear on Blade Tip (tinted from slab.getKnifeTipColor()) -->
-        {#if !isEmpty}
+          <!-- Stainless steel trowel blade -->
           <path
-            d="M15 15 C22 11, 32 15, 40 23 C36 31, 29 37, 22 41 C13 33, 10 21, 15 15 Z"
-            fill={knifeTipCss}
-            opacity="0.94"
+            d="M15 15 C22 10, 35 15, 45 25 L55 37 C58 41, 56 47, 52 50 L49 52 C45 56, 39 58, 35 55 L23 45 C13 35, 9 22, 15 15 Z"
+            fill="url(#splotch-steel)"
+            stroke="#3A3530"
+            stroke-width="2.2"
+            stroke-linejoin="round"
           />
-          <!-- Neutral white wet paint specular ridge -->
+
+          <!-- Dynamic Paint Smear on Blade Tip (tinted from slab.getKnifeTipColor() / replay frame) -->
+          {#if !isEmpty || replayHandlePose}
+            <path
+              d="M15 15 C22 11, 32 15, 40 23 C36 31, 29 37, 22 41 C13 33, 10 21, 15 15 Z"
+              fill={knifeTipCss}
+              opacity="0.94"
+            />
+            <!-- Neutral white wet paint specular ridge -->
+            <path
+              d="M18 19 C22 17, 28 19, 32 23"
+              stroke="#FFFFFF"
+              stroke-opacity="0.5"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          {/if}
+
+          <!-- Bent metal shank / ferrule -->
           <path
-            d="M18 19 C22 17, 28 19, 32 23"
-            stroke="#FFFFFF"
-            stroke-opacity="0.5"
+            d="M50 50 L64 64"
+            stroke="#7A818C"
+            stroke-width="6"
+            stroke-linecap="round"
+          />
+          <path
+            d="M50 50 L64 64"
+            stroke="#3A3530"
             stroke-width="2"
             stroke-linecap="round"
           />
-        {/if}
+          <rect
+            x="59"
+            y="59"
+            width="11"
+            height="11"
+            rx="2.5"
+            transform="rotate(45 64.5 64.5)"
+            fill="#B9C0CA"
+            stroke="#3A3530"
+            stroke-width="2"
+          />
 
-        <!-- Bent metal shank / ferrule -->
-        <path
-          d="M50 50 L64 64"
-          stroke="#7A818C"
-          stroke-width="6"
-          stroke-linecap="round"
-        />
-        <path
-          d="M50 50 L64 64"
-          stroke="#3A3530"
-          stroke-width="2"
-          stroke-linecap="round"
-        />
-        <rect
-          x="59"
-          y="59"
-          width="11"
-          height="11"
-          rx="2.5"
-          transform="rotate(45 64.5 64.5)"
-          fill="#B9C0CA"
-          stroke="#3A3530"
-          stroke-width="2"
-        />
-
-        <!-- Warm turned wooden handle -->
-        <path
-          d="M68 62 C73 59, 80 62, 88 70 L108 90 C115 97, 115 106, 109 111 C104 116, 95 115, 88 108 L68 88 C61 80, 59 73, 62 68 Z"
-          fill="url(#splotch-wood)"
-          stroke="#3A3530"
-          stroke-width="2.2"
-          stroke-linejoin="round"
-        />
-        <!-- Wood highlight & hanging eyelet -->
-        <path
-          d="M74 71 L98 95"
-          stroke="#FFFFFF"
-          stroke-opacity="0.28"
-          stroke-width="2.4"
-          stroke-linecap="round"
-        />
-        <circle
-          cx="102"
-          cy="102"
-          r="3.2"
-          fill="#3A3530"
-          opacity="0.72"
-        />
-      </svg>
+          <!-- Warm turned wooden handle -->
+          <path
+            d="M68 62 C73 59, 80 62, 88 70 L108 90 C115 97, 115 106, 109 111 C104 116, 95 115, 88 108 L68 88 C61 80, 59 73, 62 68 Z"
+            fill="url(#splotch-wood)"
+            stroke="#3A3530"
+            stroke-width="2.2"
+            stroke-linejoin="round"
+          />
+          <!-- Wood highlight & hanging eyelet -->
+          <path
+            d="M74 71 L98 95"
+            stroke="#FFFFFF"
+            stroke-opacity="0.28"
+            stroke-width="2.4"
+            stroke-linecap="round"
+          />
+          <circle
+            cx="102"
+            cy="102"
+            r="3.2"
+            fill="#3A3530"
+            opacity="0.72"
+          />
+        </svg>
+      {/if}
     </div>
   {/if}
 </div>

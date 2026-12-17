@@ -504,17 +504,17 @@
 
       <!-- Touching-Edge Split Swatch Reveal (ZERO divider line, neutral mat surround, concentric radii) -->
       <div
-        class="mt-3 rounded-[18px] p-2"
+        class="mt-2.5 rounded-[18px] p-2"
         style="background-color: var(--island-mat); border: 1px solid var(--studio-hairline);"
       >
         <div
-          class="relative grid h-[118px] w-full grid-cols-2 overflow-hidden rounded-[10px] border"
+          class="relative grid h-[112px] w-full grid-cols-2 overflow-hidden rounded-[11px] border"
           style="border-color: var(--studio-border);"
         >
           <div class="relative h-full w-full" style="background-color: {target.hex};">
             <span
               class="absolute left-2 top-2 rounded-full border px-2 py-0.5 font-meta text-[10px] font-bold uppercase tracking-[0.06em]"
-              style="background-color: rgba(250,248,245,0.88); color: #2A2724; border-color: rgba(58,53,48,0.28);"
+              style="background-color: rgba(252,251,248,0.88); color: #2B2723; border-color: rgba(58,50,42,0.18);"
             >
               Target
             </span>
@@ -522,7 +522,7 @@
           <div class="relative h-full w-full" style="background-color: {mixHex};">
             <span
               class="absolute right-2 top-2 rounded-full border px-2 py-0.5 font-meta text-[10px] font-bold uppercase tracking-[0.06em]"
-              style="background-color: rgba(250,248,245,0.88); color: #2A2724; border-color: rgba(58,53,48,0.28);"
+              style="background-color: rgba(252,251,248,0.88); color: #2B2723; border-color: rgba(58,50,42,0.18);"
             >
               Yours
             </span>
@@ -531,13 +531,13 @@
       </div>
 
       <!-- Score, ΔE00 & Tier Stamp -->
-      <div class="mt-3.5 flex items-center justify-between gap-3">
+      <div class="mt-3 flex items-center justify-between gap-3">
         <div>
           <div class="flex items-baseline gap-2">
-            <span class="min-w-[108px] font-display text-[38px] font-black leading-none tabular-nums">
+            <span class="min-w-[104px] font-display text-[36px] font-black leading-none tracking-[-0.02em] tabular-nums">
               {displayScore.toFixed(1)}%
             </span>
-            <span class="font-meta text-xs font-bold opacity-65 tabular-nums">
+            <span class="font-meta text-xs font-bold opacity-60 tabular-nums">
               ΔE00 {coaching.deltaE.toFixed(1)}
             </span>
           </div>
@@ -549,7 +549,7 @@
         </div>
 
         <div
-          class="animate-stamp-pop rounded-[12px] border-[1.5px] px-3 py-1.5 font-display text-sm font-black uppercase tracking-[0.05em]"
+          class="animate-stamp-pop rounded-[12px] border px-3 py-1.5 font-display text-[13px] font-black uppercase tracking-[0.06em]"
           style="background-color: var(--studio-surface-muted); border-color: var(--studio-border);"
         >
           {coaching.tier}
@@ -575,10 +575,10 @@
 
       <!-- OKLCH Artist Coaching -->
       <div
-        class="mt-3 rounded-[16px] p-3"
-        style="background-color: var(--studio-surface-muted);"
+        class="mt-3 rounded-[16px] border p-3"
+        style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline);"
       >
-        <div class="mb-1.5 font-display text-[11px] font-extrabold uppercase tracking-[0.07em] opacity-65">
+        <div class="mb-1.5 font-display text-[10.5px] font-extrabold uppercase tracking-[0.08em] opacity-60">
           Studio Eye Coaching
         </div>
         {#if coaching.isSpotOn && coaching.summary}
@@ -606,16 +606,16 @@
 
       <!-- Your Mix vs. Studio Optimal -->
       <div
-        class="mt-3 rounded-[16px] border p-3"
-        style="border-color: var(--studio-hairline);"
+        class="mt-2.5 rounded-[16px] border p-3"
+        style="background-color: var(--studio-surface); border-color: var(--studio-hairline);"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="min-w-0 font-display text-[11px] font-extrabold uppercase tracking-[0.07em] opacity-70">
+          <span class="min-w-0 font-display text-[10.5px] font-extrabold uppercase tracking-[0.08em] opacity-65">
             Your Mix vs. Studio Optimal
           </span>
           <button
             type="button"
-            class="tactile-btn hit-target-44 h-7 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11.5px]"
+            class="tactile-btn hit-target-44 h-7.5 shrink-0 whitespace-nowrap rounded-full px-3 text-[11.5px]"
             onclick={() => {
               audioBridge.onButtonTap();
               onWatchOptimal();
@@ -673,26 +673,26 @@
       </div>
 
       <!-- Dual Share Row + Challenge Friend -->
-      <div class="mt-3.5 grid grid-cols-2 gap-2">
+      <div class="mt-3 grid grid-cols-2 gap-2">
         <button
           type="button"
-          class="tactile-btn h-10 min-w-0 rounded-full px-3 text-[13.5px]"
+          class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-3 text-[13px]"
           onclick={handleCopyResult}
         >
-          <span class="min-w-[84px] text-center">{copyFeedback ?? 'Copy Result'}</span>
+          <span class="min-w-[80px] text-center">{copyFeedback ?? 'Copy Result'}</span>
         </button>
         <button
           type="button"
-          class="tactile-btn h-10 min-w-0 rounded-full px-3 text-[13.5px]"
+          class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-3 text-[13px]"
           onclick={handleShareCard}
         >
-          <span class="min-w-[84px] text-center">{cardLoading ? 'Preparing…' : 'Share Card'}</span>
+          <span class="min-w-[80px] text-center">{cardLoading ? 'Preparing…' : 'Share Card'}</span>
         </button>
       </div>
 
       <button
         type="button"
-        class="tactile-btn mt-2 h-10 w-full rounded-full px-3 text-[13px]"
+        class="tactile-btn mt-2 h-10 w-full whitespace-nowrap rounded-full px-3 text-[13px]"
         onclick={handleChallengeFriend}
       >
         {challengeFeedback ?? 'Challenge a Friend with This Color'}
