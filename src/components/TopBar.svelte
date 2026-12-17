@@ -292,17 +292,17 @@
 
           <!-- Dark Mat Neutrality Toggle (1-tap N5 vs Dim Slate) -->
           <div class="flex items-center justify-between gap-2">
-            <div>
+            <div class="min-w-0">
               <div class="font-display text-sm font-extrabold">Dark Mat</div>
-              <div class="text-[11px] opacity-65">Neutral color-check surround</div>
+              <div class="text-[11px] opacity-65">Neutral surround</div>
             </div>
             <div
-              class="grid grid-cols-2 rounded-full border p-0.5"
+              class="grid shrink-0 grid-cols-2 rounded-full border p-0.5"
               style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
             >
               <button
                 type="button"
-                class="press-pill rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                class="press-pill whitespace-nowrap rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
                 style:background-color={darkMat === 'munsell_n5' ? 'var(--cta-bg)' : 'transparent'}
                 style:color={darkMat === 'munsell_n5' ? 'var(--cta-fg)' : 'var(--studio-ink)'}
                 onclick={() => {
@@ -314,7 +314,7 @@
               </button>
               <button
                 type="button"
-                class="press-pill rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                class="press-pill whitespace-nowrap rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
                 style:background-color={darkMat === 'dim_slate' ? 'var(--cta-bg)' : 'transparent'}
                 style:color={darkMat === 'dim_slate' ? 'var(--cta-fg)' : 'var(--studio-ink)'}
                 onclick={() => {

@@ -90,6 +90,7 @@
   let toastSeq = 0;
   let replayTimers: ReturnType<typeof setTimeout>[] = [];
   let finishTimer: ReturnType<typeof setTimeout> | null = null;
+  let breakdownOpenerEl = $state.raw<HTMLElement | null>(null);
 
   let roundBreakdown = $state<{
     mixHex: string;
@@ -361,6 +362,11 @@
   function handleDone() {
     if (isEmpty || isFinishing || isReplayingOptimal) return;
     audioBridge.unlock();
+    activeToast = null;
+    if (typeof document !== 'undefined') {
+      const active = document.activeElement as HTMLElement | null;
+      breakdownOpenerEl = active && active !== document.body ? active : null;
+    }
     isFinishing = true;
 
     const currentMixHex = mixPigmentsToHex(mix);
@@ -520,6 +526,7 @@
     optimal={roundBreakdown.optimal}
     newlyUnlockedSwatch={roundBreakdown.newlyUnlockedSwatch}
     playerName={persisted.settings.playerName}
+    returnFocusTo={breakdownOpenerEl}
     onWatchOptimal={handleWatchOptimal}
     onPlayNext={() => resetRound(createEndlessTarget())}
     onRemix={() => resetRound(target)}

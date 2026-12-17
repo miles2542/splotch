@@ -29,6 +29,7 @@
     optimal: SolverResult;
     newlyUnlockedSwatch: boolean;
     playerName: string;
+    returnFocusTo?: HTMLElement | null;
     onWatchOptimal: () => void;
     onPlayNext: () => void;
     onRemix: () => void;
@@ -46,6 +47,7 @@
     optimal,
     newlyUnlockedSwatch,
     playerName,
+    returnFocusTo = null,
     onWatchOptimal,
     onPlayNext,
     onRemix,
@@ -165,11 +167,13 @@
 
   onMount(() => {
     if (typeof document !== 'undefined') {
-      previousActiveEl = document.activeElement as HTMLElement | null;
+      const active = document.activeElement as HTMLElement | null;
+      previousActiveEl = returnFocusTo ?? (active && active !== document.body ? active : null);
     }
 
     requestAnimationFrame(() => {
       isOpen = true;
+      sheetEl?.focus({ preventScroll: true });
     });
 
     const goal = coaching.score;
@@ -606,12 +610,12 @@
         style="border-color: var(--studio-hairline);"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="font-display text-[11px] font-extrabold uppercase tracking-[0.07em] opacity-70">
+          <span class="min-w-0 font-display text-[11px] font-extrabold uppercase tracking-[0.07em] opacity-70">
             Your Mix vs. Studio Optimal
           </span>
           <button
             type="button"
-            class="tactile-btn hit-target-44 h-7 rounded-full px-2.5 text-[11.5px]"
+            class="tactile-btn hit-target-44 h-7 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11.5px]"
             onclick={() => {
               audioBridge.onButtonTap();
               onWatchOptimal();
