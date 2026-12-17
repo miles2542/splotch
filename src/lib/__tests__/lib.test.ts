@@ -16,6 +16,11 @@ import {
   savePersistedState,
 } from '../gameState';
 import { buildSpoilerFreeShareText } from '../shareCard';
+import {
+  analyzeSpriteLuminance,
+  linearToSrgb,
+  tintRgbaBuffer,
+} from '../pigmentTint';
 
 describe('Splotch Studio UI Libs', () => {
   it('provides 120+ curated studio color names and resolves nearest OKLab match', () => {
@@ -186,5 +191,51 @@ describe('Splotch Studio UI Libs', () => {
         value: origStorage,
       });
     }
+  });
+
+  it('tints pure-white paint sprites in linear light with exact median sRGB match and neutral specular peaks', () => {
+    // Construct a synthetic 20-pixel sprite spanning shadow, median body, and specular peak + transparent edge
+    const lums = [
+      0.32, 0.45, 0.62, 0.72, 0.76, 0.77, 0.77, 0.77, 0.77, 0.77,
+      0.77, 0.77, 0.78, 0.80, 0.84, 0.88, 0.91, 0.95, 0.98, 1.0,
+    ];
+    const rgba = new Uint8ClampedArray((lums.length + 1) * 4);
+    for (let i = 0; i < lums.length; i++) {
+      const v = Math.round(linearToSrgb(lums[i]) * 255);
+      rgba[i * 4] = v;
+      rgba[i * 4 + 1] = v;
+      rgba[i * 4 + 2] = v;
+      rgba[i * 4 + 3] = 255;
+    }
+    // Last pixel is transparent edge (alpha = 0)
+    rgba[lums.length * 4 + 3] = 0;
+
+    const stats = analyzeSpriteLuminance(rgba);
+    expect(stats.opaqueCount).toBe(lums.length);
+    expect(stats.medianLum).toBeCloseTo(0.77, 1);
+
+    // 1. Mid-tone pigment (Dusty Berry #B36B7E = [179, 107, 126])
+    const berryOut = tintRgbaBuffer(rgba, '#B36B7E', { specStrength: 0.32 }, stats);
+    const medIdx = 7 * 4; // lum = 0.77 (median body)
+    expect(Math.abs(berryOut[medIdx] - 179)).toBeLessThanOrEqual(2);
+    expect(Math.abs(berryOut[medIdx + 1] - 107)).toBeLessThanOrEqual(2);
+    expect(Math.abs(berryOut[medIdx + 2] - 126)).toBeLessThanOrEqual(2);
+    expect(berryOut[medIdx + 3]).toBe(255);
+    expect(berryOut[lums.length * 4 + 3]).toBe(0);
+
+    // 2. Mars Black (#1D1E20 = [29, 30, 32]) — body accurate, specular peak bright & neutral/achromatic
+    const blackOut = tintRgbaBuffer(rgba, '#1D1E20', { specStrength: 0.34 }, stats);
+    expect(Math.abs(blackOut[medIdx] - 29)).toBeLessThanOrEqual(2);
+    expect(Math.abs(blackOut[medIdx + 1] - 30)).toBeLessThanOrEqual(2);
+    expect(Math.abs(blackOut[medIdx + 2] - 32)).toBeLessThanOrEqual(2);
+
+    const peakIdx = 19 * 4; // lum = 1.0 (specular peak)
+    const peakR = blackOut[peakIdx];
+    const peakG = blackOut[peakIdx + 1];
+    const peakB = blackOut[peakIdx + 2];
+    expect(peakR).toBeGreaterThan(120);
+    expect(peakG).toBeGreaterThan(120);
+    expect(peakB).toBeGreaterThan(120);
+    expect(Math.max(peakR, peakG, peakB) - Math.min(peakR, peakG, peakB)).toBeLessThanOrEqual(3);
   });
 });

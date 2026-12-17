@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { PALETTE, type PigmentAmounts, type PigmentDef, type PigmentId } from '../engine/color';
-  import { STUDIO_ASSETS } from '../lib/studioAssets';
+  import { getCachedTintedSprite, tintStudioSprite } from '../lib/pigmentTint';
+  import { DOLLOP_ROUND_VARIANTS } from '../lib/studioAssets';
 
   interface Props {
     amounts: Readonly<PigmentAmounts>;
@@ -24,11 +25,46 @@
   const topRow = PALETTE.slice(0, 5);
   const bottomRow = PALETTE.slice(5, 9);
 
+  // Unique organic per-pigment rotation angles so each photographic dollop feels hand-squeezed
+  const DOLLOP_ROTATIONS = [0, 18, -14, 32, -24, 12, -30, 22, -16] as const;
+  const DOLLOP_SPEC_STRENGTH = 0.34;
+
   let squishingId = $state<PigmentId | null>(null);
   let activeLabelPigment = $state<PigmentDef | null>(null);
+  let tintedUrls = $state<Partial<Record<PigmentId, string>>>(
+    Object.fromEntries(
+      PALETTE.map((pigment, idx) => {
+        const variant = DOLLOP_ROUND_VARIANTS[idx % DOLLOP_ROUND_VARIANTS.length];
+        const cached = getCachedTintedSprite(variant, pigment.hex, DOLLOP_SPEC_STRENGTH);
+        return [pigment.id, cached ?? undefined];
+      }).filter((entry): entry is [PigmentId, string] => Boolean(entry[1])),
+    ),
+  );
 
   let squishTimer: ReturnType<typeof setTimeout> | null = null;
   let labelTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onMount(() => {
+    let cancelled = false;
+    void Promise.all(
+      PALETTE.map(async (pigment, idx) => {
+        const variant = DOLLOP_ROUND_VARIANTS[idx % DOLLOP_ROUND_VARIANTS.length];
+        try {
+          const url = await tintStudioSprite(variant, pigment.hex, {
+            specStrength: DOLLOP_SPEC_STRENGTH,
+          });
+          if (!cancelled && tintedUrls[pigment.id] !== url) {
+            tintedUrls = { ...tintedUrls, [pigment.id]: url };
+          }
+        } catch {
+          // Keep clean fallback if image decoding fails in restricted environments
+        }
+      }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  });
 
   onDestroy(() => {
     if (squishTimer) clearTimeout(squishTimer);
@@ -80,6 +116,8 @@
 
 {#snippet pigmentDollop(pigment: PigmentDef, idx: number)}
   {@const amt = amounts[pigment.id] ?? 0}
+  {@const tintedSrc = tintedUrls[pigment.id]}
+  {@const rotationDeg = DOLLOP_ROTATIONS[idx % DOLLOP_ROTATIONS.length]}
   <button
     type="button"
     class="dollop-btn group relative flex h-[54px] w-[54px] items-center justify-center rounded-full p-0 sm:h-[58px] sm:w-[58px]"
@@ -91,73 +129,30 @@
       if (!full) showLabelBriefly(pigment);
     }}
   >
-    {#if STUDIO_ASSETS.dollopWhite}
-      <div
-        class="dollop-svg relative h-full w-full drop-shadow-[0_3px_3px_rgba(0,0,0,0.22)] {squishingId === pigment.id ? 'animate-dollop-squish' : ''}"
-      >
-        <div
-          class="absolute inset-0"
-          style="background-color: {pigment.hex}; mask-image: url('{STUDIO_ASSETS.dollopWhite}'); -webkit-mask-image: url('{STUDIO_ASSETS.dollopWhite}'); mask-size: contain; -webkit-mask-size: contain; mask-repeat: no-repeat; -webkit-mask-repeat: no-repeat; mask-position: center; -webkit-mask-position: center;"
-        ></div>
+    <div
+      class="dollop-svg relative h-full w-full drop-shadow-[0_3px_4px_rgba(0,0,0,0.22)] {squishingId === pigment.id ? 'animate-dollop-squish' : ''}"
+    >
+      {#if tintedSrc}
         <img
-          src={STUDIO_ASSETS.dollopWhite}
+          src={tintedSrc}
           alt=""
-          class="relative h-full w-full object-contain mix-blend-multiply opacity-90"
+          data-tinted-dollop={pigment.id}
+          class="h-full w-full select-none object-contain"
+          style="transform: rotate({rotationDeg}deg);"
           draggable="false"
         />
-      </div>
-    {:else}
-      <svg
-        viewBox="0 0 64 64"
-        class="dollop-svg h-full w-full overflow-visible drop-shadow-[0_3px_2.5px_rgba(0,0,0,0.22)] {squishingId === pigment.id ? 'animate-dollop-squish' : ''}"
-      >
-        <!-- Organic plump impasto dollop silhouette -->
-        <path
-          d="M32 6 C41 6, 48 9, 53 16 C58 23, 59 33, 55 43 C51 52, 42 58, 31 58 C20 58, 11 52, 8 42 C5 33, 7 22, 13 15 C19 9, 25 6, 32 6 Z"
-          fill={pigment.hex}
-          stroke="rgba(0,0,0,0.22)"
-          stroke-width="1.4"
-        />
-        <!-- Strictly neutral studio shading (pure black/white alpha only -> zero hue tint) -->
-        <path
-          d="M11 38 C13 49, 22 55, 32 55 C44 55, 53 47, 54 36 C51 44, 42 49, 32 49 C22 49, 14 45, 11 38 Z"
-          fill="#000000"
-          opacity="0.18"
-        />
-        <!-- Sculpted thick paint swirl ridge -->
-        <path
-          d="M21 35 C19 25, 27 18, 36 19 C44 20, 48 28, 44 36 C41 42, 32 44, 27 40 C23 37, 25 29, 32 28 C36 27, 39 30, 37 34"
-          fill="none"
-          stroke="#000000"
-          stroke-opacity="0.16"
-          stroke-width="3.2"
-          stroke-linecap="round"
-        />
-        <path
-          d="M22 33 C21 24, 28 19, 36 20 C42 21, 45 26, 43 32"
-          fill="none"
-          stroke="#FFFFFF"
-          stroke-opacity="0.34"
-          stroke-width="2.3"
-          stroke-linecap="round"
-        />
-        <!-- Pure white neutral studio specular highlight -->
-        <ellipse
-          cx="24"
-          cy="17"
-          rx="6.5"
-          ry="3.2"
-          transform="rotate(-28 24 17)"
-          fill="#FFFFFF"
-          opacity="0.58"
-        />
-        <circle cx="17" cy="24" r="1.9" fill="#FFFFFF" opacity="0.45" />
-      </svg>
-    {/if}
+      {:else}
+        <span
+          aria-hidden="true"
+          class="block h-full w-full rounded-full"
+          style="background: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.34) 0%, {pigment.hex} 36%, {pigment.hex} 82%, rgba(0,0,0,0.2) 100%);"
+        ></span>
+      {/if}
+    </div>
 
     {#if amt > 1e-4}
       <span
-        class="pointer-events-none absolute -right-1 -top-1 min-w-[22px] rounded-full border px-1.5 py-[1px] text-center font-meta text-[10.5px] font-bold leading-tight tabular-nums shadow-sm"
+        class="pointer-events-none absolute -right-1 -top-1 z-10 min-w-[22px] rounded-full border px-1.5 py-[1px] text-center font-meta text-[10.5px] font-bold leading-tight tabular-nums shadow-sm"
         style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
       >
         {formatCount(amt)}

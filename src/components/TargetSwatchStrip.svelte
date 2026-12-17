@@ -1,7 +1,8 @@
 <script lang="ts">
   import { MAX_CLASSIC_VOLUME } from '../engine/color';
   import type { ActiveTarget } from '../lib/gameState';
-  import { STUDIO_ASSETS } from '../lib/studioAssets';
+  import { getCachedTintedSprite, tintStudioSprite } from '../lib/pigmentTint';
+  import { SWATCH_VARIANTS } from '../lib/studioAssets';
 
   interface Props {
     target: ActiveTarget;
@@ -10,6 +11,50 @@
   }
 
   let { target, volume, fullShakeKey = 0 }: Props = $props();
+
+  const SWATCH_SPEC_STRENGTH = 0.22;
+
+  function hashString(input: string): number {
+    let hash = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+      hash ^= input.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+  }
+
+  const swatchVariantUrl = $derived.by(() => {
+    const key = `${target.hex.toUpperCase()}|${target.colorName}|${target.dailyNumber ?? ''}`;
+    const idx = hashString(key) % SWATCH_VARIANTS.length;
+    return SWATCH_VARIANTS[idx];
+  });
+
+  let tintedSwatchUrl = $state<string | null>(null);
+
+  $effect(() => {
+    const url = swatchVariantUrl;
+    const hex = target.hex;
+    const cached = getCachedTintedSprite(url, hex, SWATCH_SPEC_STRENGTH);
+    if (cached) {
+      tintedSwatchUrl = cached;
+      return;
+    }
+
+    let cancelled = false;
+    void tintStudioSprite(url, hex, { specStrength: SWATCH_SPEC_STRENGTH })
+      .then((dataUrl) => {
+        if (!cancelled) {
+          tintedSwatchUrl = dataUrl;
+        }
+      })
+      .catch(() => {
+        // Fallback fill remains visible if sprite cannot load
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  });
 
   const formattedVolume = $derived(
     Math.abs(volume - Math.round(volume)) < 0.05
@@ -29,95 +74,29 @@
   class="flex items-center gap-3 px-3 py-2.5 sm:gap-3.5 sm:px-3.5"
   style="border-bottom: 1px solid var(--island-hairline); color: var(--island-ink);"
 >
-  <!-- Realistic Painted Brushstroke Swatch (PNG-swappable via STUDIO_ASSETS.swatchWhite; neutral ridges -> zero hue shift) -->
+  <!-- Linear-Light Tinted Photographic Impasto Smear Swatch (deterministic per round) -->
   <div class="relative h-[58px] w-[100px] shrink-0 sm:h-[60px] sm:w-[112px]">
-    {#if STUDIO_ASSETS.swatchWhite}
-      <div
-        class="relative h-full w-full drop-shadow-[0_2px_2px_rgba(0,0,0,0.16)]"
-        role="img"
-        aria-label="Target swatch {target.colorName}"
-      >
-        <div
-          class="absolute inset-0"
-          style="background-color: {target.hex}; mask-image: url('{STUDIO_ASSETS.swatchWhite}'); -webkit-mask-image: url('{STUDIO_ASSETS.swatchWhite}'); mask-size: contain; -webkit-mask-size: contain; mask-repeat: no-repeat; -webkit-mask-repeat: no-repeat; mask-position: center; -webkit-mask-position: center;"
-        ></div>
+    <div
+      class="relative flex h-full w-full items-center justify-center drop-shadow-[0_2px_3px_rgba(0,0,0,0.18)]"
+      role="img"
+      aria-label="Target swatch {target.colorName}"
+    >
+      {#if tintedSwatchUrl}
         <img
-          src={STUDIO_ASSETS.swatchWhite}
+          src={tintedSwatchUrl}
           alt=""
-          class="relative h-full w-full object-contain mix-blend-multiply opacity-90"
+          data-target-swatch="true"
+          class="h-full w-full select-none object-contain"
           draggable="false"
         />
-      </div>
-    {:else}
-      <svg
-        viewBox="0 0 160 88"
-        class="h-full w-full drop-shadow-[0_2px_2px_rgba(0,0,0,0.16)]"
-        role="img"
-        aria-label="Target swatch {target.colorName}"
-      >
-        <defs>
-          <clipPath id="splotch-target-brush">
-            <path
-              d="M15 17 C29 11, 61 9, 98 10 C123 11, 141 9, 148 15 C151 18, 145 21, 152 26 C157 30, 149 34, 155 40 C158 44, 149 48, 153 55 C156 60, 146 65, 149 71 C146 76, 129 74, 108 76 C77 79, 44 80, 21 77 C13 76, 16 70, 11 66 C7 62, 13 56, 8 51 C4 46, 12 41, 7 35 C4 30, 14 25, 11 20 Z"
-            />
-          </clipPath>
-        </defs>
-
-        <!-- Exact Target Hex Fill -->
-        <rect
-          x="0"
-          y="0"
-          width="160"
-          height="88"
-          fill={target.hex}
-          clip-path="url(#splotch-target-brush)"
-        />
-
-        <!-- Strictly Neutral Impasto Bristle Ridges (white/black alpha only -> zero chroma/hue bias) -->
-        <g clip-path="url(#splotch-target-brush)" pointer-events="none">
-          <path
-            d="M16 25 C46 19, 94 21, 144 23"
-            fill="none"
-            stroke="#FFFFFF"
-            stroke-opacity="0.22"
-            stroke-width="3.2"
-            stroke-linecap="round"
-          />
-          <path
-            d="M14 39 C48 33, 98 36, 148 34"
-            fill="none"
-            stroke="#000000"
-            stroke-opacity="0.11"
-            stroke-width="2.6"
-            stroke-linecap="round"
-          />
-          <path
-            d="M18 46 C55 41, 104 44, 147 43"
-            fill="none"
-            stroke="#FFFFFF"
-            stroke-opacity="0.18"
-            stroke-width="2.4"
-            stroke-linecap="round"
-          />
-          <path
-            d="M16 61 C54 57, 100 60, 145 57"
-            fill="none"
-            stroke="#000000"
-            stroke-opacity="0.13"
-            stroke-width="2.8"
-            stroke-linecap="round"
-          />
-          <path
-            d="M22 69 C58 66, 98 69, 140 67"
-            fill="none"
-            stroke="#FFFFFF"
-            stroke-opacity="0.14"
-            stroke-width="1.8"
-            stroke-linecap="round"
-          />
-        </g>
-      </svg>
-    {/if}
+      {:else}
+        <div
+          aria-hidden="true"
+          class="h-[46px] w-[92px] rounded-[14px]"
+          style="background-color: {target.hex};"
+        ></div>
+      {/if}
+    </div>
   </div>
 
   <!-- Right: Target Meta & 10-Pip Capacity Bar -->

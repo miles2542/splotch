@@ -1,11 +1,22 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { SlabEngine, type RgbTuple, type SwirlReplayFrame } from '../engine/slab';
+  import {
+    SlabEngine,
+    type HandleToBladeOffset,
+    type SwirlReplayFrame,
+  } from '../engine/slab';
   import type { Handedness } from '../lib/gameState';
   import { audioBridge } from '../lib/audioBridge';
-  import { STUDIO_ASSETS } from '../lib/studioAssets';
+  import { STUDIO_ASSETS, STUDIO_ASSET_ANCHORS } from '../lib/studioAssets';
 
   export interface SlabPlopEvent {
+    id: number;
+    x: number;
+    y: number;
+    hex: string;
+  }
+
+  export interface SlabTubeSqueezeEvent {
     id: number;
     x: number;
     y: number;
@@ -22,6 +33,7 @@
     isReplayingOptimal: boolean;
     replayKnifePose?: SwirlReplayFrame | null;
     plopEvents?: readonly SlabPlopEvent[];
+    tubeSqueezeEvent?: SlabTubeSqueezeEvent | null;
     onBlendedChange: (isBlended: boolean) => void;
     onFirstInteraction: () => void;
     onSlabEl?: (el: HTMLDivElement | null) => void;
@@ -37,22 +49,29 @@
     isReplayingOptimal,
     replayKnifePose = null,
     plopEvents = [],
+    tubeSqueezeEvent = null,
     onBlendedChange,
     onFirstInteraction,
     onSlabEl,
   }: Props = $props();
 
+  // Rendered CSS size of knife-hero.webp (natural 505x512)
+  const KNIFE_W = 104;
+  const KNIFE_H = 105;
+  const KNIFE_GRIP_X_PCT = STUDIO_ASSET_ANCHORS.knifeHandleGrip.x * 100;
+  const KNIFE_GRIP_Y_PCT = STUDIO_ASSET_ANCHORS.knifeHandleGrip.y * 100;
+  const TUBE_NOZZLE_X_PCT = STUDIO_ASSET_ANCHORS.tubeNozzleTip.x * 100;
+  const TUBE_NOZZLE_Y_PCT = STUDIO_ASSET_ANCHORS.tubeNozzleTip.y * 100;
+
   let containerEl: HTMLDivElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
 
-  // Animated palette knife overlay state
+  // Animated photographic palette knife overlay state (parks crisply at bottom corner)
   let knifeDragging = $state(false);
-  let knifeVisible = $state(false);
-  let knifeParked = $state(false);
-  let knifeX = $state(0.86);
-  let knifeY = $state(0.86);
+  let knifeParked = $state(true);
+  let knifeX = $state(0.87);
+  let knifeY = $state(0.87);
   let knifeTiltDeg = $state(0);
-  let knifeTipRgb = $state<RgbTuple>([230, 226, 220]);
 
   let activePointerId: number | null = null;
   let cachedRect: DOMRect | null = null;
@@ -64,6 +83,22 @@
   let tossBadgeTimer: ReturnType<typeof setTimeout> | null = null;
   let scrapeIdleTimer: ReturnType<typeof setTimeout> | null = null;
   let parkTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function getKnifeOffset(rect?: DOMRect | null): HandleToBladeOffset {
+    const r = rect ?? containerEl?.getBoundingClientRect();
+    const w = Math.max(180, r?.width ?? 360);
+    const h = Math.max(180, r?.height ?? 360);
+    return {
+      dx:
+        ((STUDIO_ASSET_ANCHORS.knifeBladeTip.x - STUDIO_ASSET_ANCHORS.knifeHandleGrip.x) *
+          KNIFE_W) /
+        w,
+      dy:
+        ((STUDIO_ASSET_ANCHORS.knifeBladeTip.y - STUDIO_ASSET_ANCHORS.knifeHandleGrip.y) *
+          KNIFE_H) /
+        h,
+    };
+  }
 
   function clearParkTimer() {
     if (parkTimer) {
@@ -78,8 +113,8 @@
       parkTimer = null;
       if (activePointerId !== null) return;
       knifeParked = true;
-      knifeX = handedness === 'left' ? 0.14 : 0.86;
-      knifeY = 0.86;
+      knifeX = handedness === 'left' ? 0.13 : 0.87;
+      knifeY = 0.87;
       knifeTiltDeg = 0;
     }, 350);
   }
@@ -91,26 +126,18 @@
     }
   }
 
-  const activeTipRgb = $derived<RgbTuple>(
-    isReplayingOptimal && replayKnifePose ? replayKnifePose.knifeTipRgb : knifeTipRgb,
-  );
-  const knifeTipCss = $derived(
-    `rgb(${activeTipRgb[0]}, ${activeTipRgb[1]}, ${activeTipRgb[2]})`,
-  );
-
   const replayHandlePose = $derived.by(() => {
     if (!isReplayingOptimal || !replayKnifePose) return null;
-    const refPose = slab.resolveBladeTip(0.5, 0.5, handedness);
-    const offsetX = refPose.bladeX - 0.5;
-    const offsetY = refPose.bladeY - 0.5;
-    const handleX = Math.max(0.04, Math.min(0.96, replayKnifePose.bladeX - offsetX));
-    const handleY = Math.max(0.04, Math.min(0.96, replayKnifePose.bladeY - offsetY));
+    const offset = getKnifeOffset();
+    const flip = handedness === 'left' ? -1 : 1;
+    const handleX = Math.max(0.04, Math.min(0.96, replayKnifePose.bladeX - offset.dx * flip));
+    const handleY = Math.max(0.04, Math.min(0.96, replayKnifePose.bladeY - offset.dy));
     const tiltDeg = Math.max(-16, Math.min(16, Math.cos(replayKnifePose.angle) * 14));
     return { x: handleX, y: handleY, tiltDeg };
   });
 
   const showKnifeOverlay = $derived(
-    (isReplayingOptimal && replayHandlePose !== null) || (!isReplayingOptimal && knifeVisible),
+    (isReplayingOptimal && replayHandlePose !== null) || !isReplayingOptimal,
   );
   const displayKnifeX = $derived(replayHandlePose ? replayHandlePose.x : knifeX);
   const displayKnifeY = $derived(replayHandlePose ? replayHandlePose.y : knifeY);
@@ -153,23 +180,21 @@
   });
 
   $effect(() => {
-    if (isEmpty) {
+    if (isEmpty && activePointerId === null) {
       clearParkTimer();
-      knifeVisible = false;
       knifeDragging = false;
-      knifeParked = false;
-    } else {
-      knifeTipRgb = slab.getKnifeTipColor();
+      knifeParked = true;
+      knifeX = handedness === 'left' ? 0.13 : 0.87;
+      knifeY = 0.87;
+      knifeTiltDeg = 0;
     }
   });
 
   $effect(() => {
-    const parkedX = handedness === 'left' ? 0.14 : 0.86;
+    const parkedX = handedness === 'left' ? 0.13 : 0.87;
     if (knifeParked && activePointerId === null) {
       knifeX = parkedX;
-      knifeY = 0.86;
-    } else if (!knifeVisible && !knifeDragging) {
-      knifeX = parkedX;
+      knifeY = 0.87;
     }
   });
 
@@ -194,7 +219,7 @@
 
     cachedRect = containerEl?.getBoundingClientRect() ?? null;
     const { x, y } = getNormalizedCoords(ev, cachedRect);
-    const pose = slab.resolveBladeTip(x, y, handedness);
+    const pose = slab.resolveBladeTip(x, y, handedness, getKnifeOffset(cachedRect));
     lastBladeX = pose.bladeX;
     lastBladeY = pose.bladeY;
     lastTimeMs = performance.now();
@@ -204,15 +229,13 @@
     knifeY = pose.handleY;
     knifeDragging = true;
     knifeParked = false;
-    knifeVisible = true;
-    knifeTipRgb = slab.getKnifeTipColor();
     audioBridge.onKnifeStart();
   }
 
   function handlePointerMove(ev: PointerEvent) {
     if (activePointerId !== ev.pointerId || isReplayingOptimal) return;
     const { x, y, width, height } = getNormalizedCoords(ev, cachedRect);
-    const pose = slab.resolveBladeTip(x, y, handedness);
+    const pose = slab.resolveBladeTip(x, y, handedness, getKnifeOffset(cachedRect));
     const now = performance.now();
     const dt = Math.max(4, now - lastTimeMs);
 
@@ -228,7 +251,6 @@
 
       slab.strokeKnife(lastBladeX, lastBladeY, pose.bladeX, pose.bladeY, speed, angle);
       onBlendedChange(slab.isBlended());
-      knifeTipRgb = slab.getKnifeTipColor();
 
       // Subtle springy wrist tilt along horizontal travel
       const rawTilt = Math.max(-18, Math.min(18, dx * 220));
@@ -265,14 +287,15 @@
     scheduleKnifePark();
   }
 
-  // Knife orientation: fingertip holds the wooden handle (72%, 72%) so the steel blade
-  // operates clearly up-and-left (right-handed) or up-and-right (left-handed).
-  const knifeTransform = $derived(() => {
+  // Knife outer pivot (rotates around handle grip at 0,0) and inner anchor alignment
+  const knifeOuterTransform = $derived(() => {
+    const scale = displayKnifeActive ? 1.0 : 0.96;
+    return `rotate(${displayKnifeTilt.toFixed(1)}deg) scale(${scale})`;
+  });
+
+  const knifeInnerTransform = $derived(() => {
     const flip = handedness === 'left' ? -1 : 1;
-    const anchorX = handedness === 'left' ? -28 : -72;
-    const baseTilt = displayKnifeTilt * flip;
-    const scale = displayKnifeActive ? 1.0 : 0.94;
-    return `translate(${anchorX}%, -72%) scaleX(${flip}) rotate(${baseTilt.toFixed(1)}deg) scale(${scale})`;
+    return `scaleX(${flip}) translate(${(-KNIFE_GRIP_X_PCT).toFixed(2)}%, ${(-KNIFE_GRIP_Y_PCT).toFixed(2)}%)`;
   });
 </script>
 
@@ -329,6 +352,35 @@
     </div>
   {/if}
 
+  <!-- Aluminum Paint Tube Tip Squeeze-and-Extrude Overlay (anchored to tubeNozzleTip) -->
+  {#if tubeSqueezeEvent && STUDIO_ASSETS.tubeTip}
+    <div class="pointer-events-none absolute inset-0 z-[12] overflow-hidden" aria-hidden="true">
+      {#key tubeSqueezeEvent.id}
+        <div
+          class="absolute"
+          style="left: {(tubeSqueezeEvent.x * 100).toFixed(2)}%; top: {(tubeSqueezeEvent.y * 100).toFixed(2)}%;"
+        >
+          <!-- Glistening paint drop extruding directly out of the threaded nozzle orifice -->
+          <span
+            class="animate-nozzle-bead absolute left-0 top-0 block h-6 w-5 rounded-full will-change-transform"
+            style="background: radial-gradient(circle at 34% 28%, rgba(255,255,255,0.52) 0%, {tubeSqueezeEvent.hex} 34%, {tubeSqueezeEvent.hex} 76%, rgba(0,0,0,0.2) 100%); box-shadow: 0 2px 5px rgba(0,0,0,0.22);"
+          ></span>
+          <!-- Crinkled silver aluminum tube tip swooping in & retracting -->
+          <div class="animate-tube-squeeze will-change-transform">
+            <img
+              src={STUDIO_ASSETS.tubeTip}
+              alt=""
+              data-tube-tip="true"
+              class="block h-[88px] w-[88px] max-w-none select-none object-contain drop-shadow-[0_6px_9px_rgba(0,0,0,0.26)]"
+              style="transform: translate({(-TUBE_NOZZLE_X_PCT).toFixed(2)}%, {(-TUBE_NOZZLE_Y_PCT).toFixed(2)}%);"
+              draggable="false"
+            />
+          </div>
+        </div>
+      {/key}
+    </div>
+  {/if}
+
   <!-- Replaying Optimal Mix Banner -->
   {#if isReplayingOptimal}
     <div
@@ -349,117 +401,25 @@
     </div>
   {/if}
 
-  <!-- Sleek Animated Palette Knife Overlay (user strokes + Watch Optimal replay; PNG-swappable via STUDIO_ASSETS.knife) -->
-  {#if showKnifeOverlay}
+  <!-- Photographic Wooden-Handle Steel Palette Knife Overlay (calibrated to bladeTip & handleGrip anchors) -->
+  {#if showKnifeOverlay && STUDIO_ASSETS.knife}
     <div
       class="pointer-events-none absolute z-10 will-change-transform"
       data-knife-parked={!replayHandlePose && knifeParked ? 'true' : 'false'}
-      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeActive ? 0.96 : knifeParked ? 0.16 : 0.62}; transform: {knifeTransform()}; transition: {!replayHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 220ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
+      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeActive ? 1 : 0.94}; transform: {knifeOuterTransform()}; transition: {!replayHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 200ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
     >
-      {#if STUDIO_ASSETS.knife}
+      <div style="transform: {knifeInnerTransform()};">
         <img
           src={STUDIO_ASSETS.knife}
           alt=""
-          class="h-[108px] w-[108px] object-contain drop-shadow-[0_6px_8px_rgba(0,0,0,0.26)]"
+          data-palette-knife="true"
+          width={KNIFE_W}
+          height={KNIFE_H}
+          class="block max-w-none select-none object-contain {displayKnifeActive ? 'drop-shadow-[0_8px_12px_rgba(0,0,0,0.28)]' : 'drop-shadow-[0_3px_5px_rgba(0,0,0,0.22)]'}"
+          style="width: {KNIFE_W}px; height: {KNIFE_H}px;"
           draggable="false"
         />
-      {:else}
-        <svg
-          width="108"
-          height="108"
-          viewBox="0 0 120 120"
-          fill="none"
-          class="drop-shadow-[0_6px_8px_rgba(0,0,0,0.26)]"
-        >
-          <defs>
-            <linearGradient id="splotch-steel" x1="12" y1="12" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#F1F3F6" />
-              <stop offset="45%" stop-color="#C8CED6" />
-              <stop offset="100%" stop-color="#8C939E" />
-            </linearGradient>
-            <linearGradient id="splotch-wood" x1="62" y1="62" x2="112" y2="112" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#D9AF7E" />
-              <stop offset="55%" stop-color="#BC8B58" />
-              <stop offset="100%" stop-color="#96683C" />
-            </linearGradient>
-          </defs>
-
-          <!-- Stainless steel trowel blade -->
-          <path
-            d="M15 15 C22 10, 35 15, 45 25 L55 37 C58 41, 56 47, 52 50 L49 52 C45 56, 39 58, 35 55 L23 45 C13 35, 9 22, 15 15 Z"
-            fill="url(#splotch-steel)"
-            stroke="#3A3530"
-            stroke-width="2.2"
-            stroke-linejoin="round"
-          />
-
-          <!-- Dynamic Paint Smear on Blade Tip (tinted from slab.getKnifeTipColor() / replay frame) -->
-          {#if !isEmpty || replayHandlePose}
-            <path
-              d="M15 15 C22 11, 32 15, 40 23 C36 31, 29 37, 22 41 C13 33, 10 21, 15 15 Z"
-              fill={knifeTipCss}
-              opacity="0.94"
-            />
-            <!-- Neutral white wet paint specular ridge -->
-            <path
-              d="M18 19 C22 17, 28 19, 32 23"
-              stroke="#FFFFFF"
-              stroke-opacity="0.5"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          {/if}
-
-          <!-- Bent metal shank / ferrule -->
-          <path
-            d="M50 50 L64 64"
-            stroke="#7A818C"
-            stroke-width="6"
-            stroke-linecap="round"
-          />
-          <path
-            d="M50 50 L64 64"
-            stroke="#3A3530"
-            stroke-width="2"
-            stroke-linecap="round"
-          />
-          <rect
-            x="59"
-            y="59"
-            width="11"
-            height="11"
-            rx="2.5"
-            transform="rotate(45 64.5 64.5)"
-            fill="#B9C0CA"
-            stroke="#3A3530"
-            stroke-width="2"
-          />
-
-          <!-- Warm turned wooden handle -->
-          <path
-            d="M68 62 C73 59, 80 62, 88 70 L108 90 C115 97, 115 106, 109 111 C104 116, 95 115, 88 108 L68 88 C61 80, 59 73, 62 68 Z"
-            fill="url(#splotch-wood)"
-            stroke="#3A3530"
-            stroke-width="2.2"
-            stroke-linejoin="round"
-          />
-          <!-- Wood highlight & hanging eyelet -->
-          <path
-            d="M74 71 L98 95"
-            stroke="#FFFFFF"
-            stroke-opacity="0.28"
-            stroke-width="2.4"
-            stroke-linecap="round"
-          />
-          <circle
-            cx="102"
-            cy="102"
-            r="3.2"
-            fill="#3A3530"
-            opacity="0.72"
-          />
-        </svg>
-      {/if}
+      </div>
     </div>
   {/if}
 </div>

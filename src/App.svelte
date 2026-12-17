@@ -22,7 +22,6 @@
   } from './engine/color';
   import { SlabEngine, type SwirlReplayFrame } from './engine/slab';
   import { audioBridge, mountAudioEngine } from './lib/audioBridge';
-  import { STUDIO_ASSETS } from './lib/studioAssets';
   import {
     computeClosenessArc,
     createEndlessTarget,
@@ -42,7 +41,10 @@
     type ThemeMode,
   } from './lib/gameState';
   import ActionBar from './components/ActionBar.svelte';
-  import MixingSlab, { type SlabPlopEvent } from './components/MixingSlab.svelte';
+  import MixingSlab, {
+    type SlabPlopEvent,
+    type SlabTubeSqueezeEvent,
+  } from './components/MixingSlab.svelte';
   import PigmentTray from './components/PigmentTray.svelte';
   import RoundBreakdownSheet from './components/RoundBreakdownSheet.svelte';
   import StudioToast, { type ToastItem } from './components/StudioToast.svelte';
@@ -75,21 +77,12 @@
 
   let fullShakeKey = $state(0);
 
-  interface ExtrudeDrop {
-    id: number;
-    x: number;
-    y: number;
-    dx: number;
-    dy: number;
-    hex: string;
-  }
-  let extrudeDrops = $state<ExtrudeDrop[]>([]);
+  let tubeSqueezeEvent = $state<SlabTubeSqueezeEvent | null>(null);
   let plopEvents = $state<SlabPlopEvent[]>([]);
   let dropSeq = 0;
   let plopSeq = 0;
+  let tubeSqueezeTimer: ReturnType<typeof setTimeout> | null = null;
   let dropTimers: ReturnType<typeof setTimeout>[] = [];
-  let islandEl: HTMLElement | undefined = $state();
-  let slabEl: HTMLDivElement | null = null;
 
   let activeToast = $state<ToastItem | null>(null);
   let toastSeq = 0;
@@ -170,11 +163,15 @@
       clearTimeout(finishTimer);
       finishTimer = null;
     }
-    for (const id of replayTimers) clearTimeout(id);
+    if (tubeSqueezeTimer) {
+      clearTimeout(tubeSqueezeTimer);
+      tubeSqueezeTimer = null;
+    }
+    for (const id of replayTimers) clearTimeout(replayTimers.length ? id : id);
     for (const id of dropTimers) clearTimeout(id);
     replayTimers = [];
     dropTimers = [];
-    extrudeDrops = [];
+    tubeSqueezeEvent = null;
     plopEvents = [];
   }
 
@@ -265,37 +262,23 @@
     dropTimers.push(t);
   }
 
-  function spawnExtrudeAndPlop(
-    hex: string,
-    normX: number,
-    normY: number,
-    origin?: { x: number; y: number },
-  ) {
+  function spawnTubeSqueezeAndPlop(hex: string, normX: number, normY: number) {
     if (prefersReducedMotion()) return;
-    const targetRect = slabEl?.getBoundingClientRect() ?? islandEl?.getBoundingClientRect();
-    if (origin && targetRect) {
-      const targetX = targetRect.left + targetRect.width * normX;
-      const targetY = targetRect.top + targetRect.height * normY;
-      const id = ++dropSeq;
-      const drop: ExtrudeDrop = {
-        id,
-        x: origin.x,
-        y: origin.y,
-        dx: targetX - origin.x,
-        dy: targetY - origin.y,
-        hex,
-      };
-      extrudeDrops = [...extrudeDrops, drop];
-      const clearDrop = setTimeout(() => {
-        extrudeDrops = extrudeDrops.filter((d) => d.id !== id);
-      }, 240);
-      const triggerPlop = setTimeout(() => {
-        spawnSlabPlop(hex, normX, normY);
-      }, 150);
-      dropTimers.push(clearDrop, triggerPlop);
-    } else {
+    const id = ++dropSeq;
+    tubeSqueezeEvent = { id, x: normX, y: normY, hex };
+
+    if (tubeSqueezeTimer) clearTimeout(tubeSqueezeTimer);
+    tubeSqueezeTimer = setTimeout(() => {
+      if (tubeSqueezeEvent?.id === id) {
+        tubeSqueezeEvent = null;
+      }
+      tubeSqueezeTimer = null;
+    }, 360);
+
+    const triggerPlop = setTimeout(() => {
       spawnSlabPlop(hex, normX, normY);
-    }
+    }, 135);
+    dropTimers.push(triggerPlop);
   }
 
   function handleFullTrayTap() {
@@ -305,7 +288,7 @@
     showToast('Full! Tap Toss Half or Done', { durationMs: 1900 });
   }
 
-  function handleAddDab(pigment: PigmentDef, index: number, origin?: { x: number; y: number }) {
+  function handleAddDab(pigment: PigmentDef, index: number, _origin?: { x: number; y: number }) {
     if (!canDab) {
       if (isTrayFull) handleFullTrayTap();
       return;
@@ -320,7 +303,7 @@
     syncTargetColorToSlab(nextMix);
     const placement = slab.dropDab(hexToSRGB(pigment.hex));
     syncBlendFromSlab();
-    spawnExtrudeAndPlop(pigment.hex, placement.x, placement.y, origin);
+    spawnTubeSqueezeAndPlop(pigment.hex, placement.x, placement.y);
 
     audioBridge.onDab(index, totalVolume(nextMix));
   }
@@ -457,7 +440,7 @@
         if (myToken !== replayToken) return;
         const pigHex = PIGMENT_BY_ID[pid].hex;
         const placement = slab.dropDab(hexToSRGB(pigHex));
-        spawnSlabPlop(pigHex, placement.x, placement.y);
+        spawnTubeSqueezeAndPlop(pigHex, placement.x, placement.y);
         syncBlendFromSlab();
         audioBridge.onDab(idx % 9, idx + 1);
       }, initialBeatMs + idx * stepMs);
@@ -547,7 +530,6 @@
   />
 
   <section
-    bind:this={islandEl}
     aria-label="Color-Critical Mixing Island"
     class="color-island mx-3.5 mt-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[22px]"
   >
@@ -562,11 +544,11 @@
       {isReplayingOptimal}
       {replayKnifePose}
       {plopEvents}
+      {tubeSqueezeEvent}
       onBlendedChange={(blended) => {
         isBlended = blended;
       }}
       onFirstInteraction={markOnboardingSeen}
-      onSlabEl={(el) => (slabEl = el)}
     />
   </section>
 
@@ -611,53 +593,6 @@
     onClose={() => (showBreakdown = false)}
     onNotify={(msg) => showToast(msg, { durationMs: 1800 })}
   />
-{/if}
-
-{#if extrudeDrops.length > 0}
-  <div class="pointer-events-none fixed inset-0 z-50 overflow-hidden" aria-hidden="true">
-    {#each extrudeDrops as drop (drop.id)}
-      <div
-        class="animate-extrude-drop fixed h-8 w-6 -translate-x-1/2 -translate-y-1/2 will-change-transform"
-        style="left: {drop.x.toFixed(1)}px; top: {drop.y.toFixed(1)}px; --dx: {drop.dx.toFixed(1)}px; --dy: {drop.dy.toFixed(1)}px;"
-      >
-        {#if STUDIO_ASSETS.tubeTip}
-          <img
-            src={STUDIO_ASSETS.tubeTip}
-            alt=""
-            class="h-full w-full object-contain drop-shadow-[0_3px_5px_rgba(0,0,0,0.22)]"
-            draggable="false"
-          />
-        {:else}
-          <!-- Sculpted glossy paint extrusion bead (PNG-swappable via STUDIO_ASSETS.tubeTip) -->
-          <svg
-            viewBox="0 0 28 36"
-            class="h-full w-full overflow-visible drop-shadow-[0_3px_5px_rgba(0,0,0,0.24)]"
-          >
-            <path
-              d="M14 2 C17 7, 25 14, 25 22 C25 29, 20 34, 14 34 C8 34, 3 29, 3 22 C3 14, 11 7, 14 2 Z"
-              fill={drop.hex}
-              stroke="rgba(0,0,0,0.2)"
-              stroke-width="1.2"
-            />
-            <path
-              d="M5 24 C6 30, 10 33, 14 33 C19 33, 23 29, 23.5 23 C21 27, 18 29.5, 14 29.5 C10 29.5, 7 27.5, 5 24 Z"
-              fill="#000000"
-              opacity="0.16"
-            />
-            <ellipse
-              cx="11"
-              cy="17"
-              rx="3.2"
-              ry="5.2"
-              transform="rotate(-14 11 17)"
-              fill="#FFFFFF"
-              opacity="0.46"
-            />
-          </svg>
-        {/if}
-      </div>
-    {/each}
-  </div>
 {/if}
 
 {#if showSwatchbook}
