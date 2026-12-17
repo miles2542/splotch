@@ -118,3 +118,63 @@ export function inspectTargetColor(rawHex: string): ColorInspection {
     profile: describeNeutralProfile(okL, okC, okH),
   };
 }
+
+function toTitleCase(input: string): string {
+  return input
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+/**
+ * Derives a concise, natural studio title (e.g. "Soft Warm Terracotta") from
+ * a custom or photo-sampled hex using OKLCH inspection.
+ */
+export function formatCustomColorTitle(rawHex: string): string {
+  const inspection = inspectTargetColor(rawHex);
+  const { l, c, h } = inspection.oklch;
+
+  if (c < 0.015) {
+    if (l < 0.28) return 'Deep Studio Charcoal';
+    if (l > 0.86) return 'Pale Studio Ivory';
+    if (l < 0.48) return 'Dark Neutral Gray';
+    if (l < 0.68) return 'Warm Studio Gray';
+    return 'Soft Neutral Gray';
+  }
+
+  const valueWord =
+    l < 0.34
+      ? 'Deep'
+      : l < 0.5
+        ? 'Dark'
+        : l < 0.68
+          ? 'Rich'
+          : l < 0.84
+            ? 'Soft'
+            : 'Pale';
+
+  const normH = (((h ?? 0) % 360) + 360) % 360;
+  const isWarm = normH < 120 || normH >= 325;
+  const tempWord = isWarm ? 'Warm' : 'Cool';
+
+  if (c < 0.038) {
+    return `${valueWord} ${tempWord} ${isWarm ? 'Stone' : 'Slate'}`;
+  }
+
+  let family: string;
+  if (normH < 24 || normH >= 348) family = 'Crimson';
+  else if (normH < 48) family = l < 0.52 ? 'Russet' : 'Coral';
+  else if (normH < 72) family = l < 0.54 ? 'Terracotta' : 'Amber';
+  else if (normH < 102) family = l < 0.58 ? 'Olive' : 'Gold';
+  else if (normH < 132) family = 'Matcha';
+  else if (normH < 164) family = 'Emerald';
+  else if (normH < 212) family = 'Teal';
+  else if (normH < 238) family = 'Cerulean';
+  else if (normH < 264) family = 'Cobalt';
+  else if (normH < 292) family = 'Indigo';
+  else if (normH < 322) family = 'Plum';
+  else family = 'Rose';
+
+  return toTitleCase(`${valueWord} ${tempWord} ${family}`);
+}

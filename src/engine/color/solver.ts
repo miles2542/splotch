@@ -702,6 +702,8 @@ export function solveRecipe(
   };
 }
 
+export const solveOptimalRecipe = solveRecipe;
+
 /** Mulberry32 deterministic PRNG for reproducible target generation & daily challenges. */
 function createRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -713,6 +715,227 @@ function createRng(seed: number): () => number {
   };
 }
 
+export type StudioVibe =
+  | 'all'
+  | 'spring'
+  | 'summer'
+  | 'autumn'
+  | 'winter'
+  | 'pastels'
+  | 'ceramic'
+  | 'botanical'
+  | 'nocturne';
+
+export type StudioVibeGroup = 'all' | 'seasons' | 'collections';
+
+export interface StudioVibeDef {
+  readonly id: StudioVibe;
+  readonly label: string;
+  readonly subtitle: string;
+  readonly group: StudioVibeGroup;
+  readonly dots: readonly [string, string, string, string];
+}
+
+export const STUDIO_VIBES: readonly StudioVibeDef[] = [
+  {
+    id: 'all',
+    label: 'All Studio',
+    subtitle: 'Full balanced pigment spectrum',
+    group: 'all',
+    dots: ['#E25B4A', '#4B7F52', '#3B6BA5', '#D6A44C'],
+  },
+  {
+    id: 'spring',
+    label: 'Spring',
+    subtitle: 'Warm, clear & sunlit',
+    group: 'seasons',
+    dots: ['#F07D62', '#F2B857', '#7BB761', '#F4E3B4'],
+  },
+  {
+    id: 'summer',
+    label: 'Summer',
+    subtitle: 'Cool, soft & misty',
+    group: 'seasons',
+    dots: ['#97B5CE', '#C48A9B', '#A59BC0', '#96B2A3'],
+  },
+  {
+    id: 'autumn',
+    label: 'Autumn',
+    subtitle: 'Warm, earthy & spiced',
+    group: 'seasons',
+    dots: ['#C25B3B', '#C9963B', '#6E7438', '#7C4249'],
+  },
+  {
+    id: 'winter',
+    label: 'Winter',
+    subtitle: 'Cool, crisp & vivid',
+    group: 'seasons',
+    dots: ['#1F4E9E', '#B3244A', '#1E7A5C', '#343A46'],
+  },
+  {
+    id: 'pastels',
+    label: 'Impressionist Pastels',
+    subtitle: 'Airy tints & delicate washes',
+    group: 'collections',
+    dots: ['#EAC6D3', '#C5DDD6', '#F1DEB5', '#C7C9E2'],
+  },
+  {
+    id: 'ceramic',
+    label: 'Ceramic & Earth',
+    subtitle: 'Stoneware, clay & celadon',
+    group: 'collections',
+    dots: ['#B56E52', '#D8CBB8', '#8EA596', '#6D5141'],
+  },
+  {
+    id: 'botanical',
+    label: 'Botanical & Matcha',
+    subtitle: 'Moss, matcha & pressed petals',
+    group: 'collections',
+    dots: ['#7C9658', '#4A6B47', '#9BB59E', '#D49A9A'],
+  },
+  {
+    id: 'nocturne',
+    label: 'Nocturne & Jewel',
+    subtitle: 'Deep indigo, velvet & plum',
+    group: 'collections',
+    dots: ['#2B3459', '#6D233B', '#1F4E57', '#472D4F'],
+  },
+] as const;
+
+export const STUDIO_VIBE_BY_ID: Readonly<Record<StudioVibe, StudioVibeDef>> = Object.fromEntries(
+  STUDIO_VIBES.map((v) => [v.id, v]),
+) as Record<StudioVibe, StudioVibeDef>;
+
+export function isStudioVibe(value: unknown): value is StudioVibe {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(STUDIO_VIBE_BY_ID, value);
+}
+
+interface VibeConstraint {
+  readonly minL: number;
+  readonly maxL: number;
+  readonly minC: number;
+  readonly maxC: number;
+  readonly hueRanges?: readonly (readonly [number, number])[];
+  readonly fractionalChance: number;
+  readonly preferredPigments: readonly number[];
+  readonly bodyPigments: readonly number[];
+  readonly customAccept?: (oklch: OKLChTuple) => boolean;
+}
+
+const VIBE_CONSTRAINTS: Readonly<Record<StudioVibe, VibeConstraint>> = {
+  all: {
+    minL: 0.28,
+    maxL: 0.9,
+    minC: 0.015,
+    maxC: 0.32,
+    fractionalChance: 0.38,
+    preferredPigments: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    bodyPigments: [0, 2, 3, 4, 5, 6, 7, 8],
+  },
+  spring: {
+    minL: 0.62,
+    maxL: 0.9,
+    minC: 0.075,
+    maxC: 0.28,
+    hueRanges: [
+      [15, 162],
+      [345, 360],
+    ],
+    fractionalChance: 0.42,
+    preferredPigments: [0, 2, 3, 4, 5, 7],
+    bodyPigments: [0, 2, 4, 3],
+  },
+  summer: {
+    minL: 0.58,
+    maxL: 0.86,
+    minC: 0.025,
+    maxC: 0.125,
+    hueRanges: [[145, 358]],
+    fractionalChance: 0.58,
+    preferredPigments: [0, 5, 6, 7, 1, 2],
+    bodyPigments: [0, 0, 6, 5, 7],
+  },
+  autumn: {
+    minL: 0.34,
+    maxL: 0.68,
+    minC: 0.045,
+    maxC: 0.18,
+    hueRanges: [
+      [12, 138],
+      [330, 360],
+    ],
+    fractionalChance: 0.35,
+    preferredPigments: [3, 4, 8, 2, 5, 7, 0],
+    bodyPigments: [3, 8, 4, 2],
+  },
+  winter: {
+    minL: 0.24,
+    maxL: 0.88,
+    minC: 0.015,
+    maxC: 0.3,
+    hueRanges: [
+      [145, 360],
+      [0, 25],
+    ],
+    fractionalChance: 0.32,
+    preferredPigments: [6, 7, 5, 4, 1, 0, 2],
+    bodyPigments: [6, 7, 5, 1, 0],
+    customAccept: ([L, C, H]) => {
+      const coolOrCrimson = isHueInRange(H, [145, 360]) || isHueInRange(H, [0, 25]);
+      const vividJewel = L >= 0.26 && L <= 0.68 && C >= 0.1 && coolOrCrimson;
+      const icyTint = L >= 0.76 && L <= 0.9 && C >= 0.02 && C <= 0.085 && isHueInRange(H, [185, 320]);
+      const crispCharcoal = L >= 0.22 && L <= 0.35 && C <= 0.045;
+      return vividJewel || icyTint || crispCharcoal;
+    },
+  },
+  pastels: {
+    minL: 0.74,
+    maxL: 0.92,
+    minC: 0.022,
+    maxC: 0.115,
+    fractionalChance: 0.78,
+    preferredPigments: [0, 2, 3, 4, 5, 6, 7],
+    bodyPigments: [0, 0, 0, 0, 2, 3],
+  },
+  ceramic: {
+    minL: 0.38,
+    maxL: 0.84,
+    minC: 0.015,
+    maxC: 0.105,
+    hueRanges: [[20, 195]],
+    fractionalChance: 0.5,
+    preferredPigments: [0, 3, 8, 4, 7, 1, 2],
+    bodyPigments: [0, 3, 8],
+  },
+  botanical: {
+    minL: 0.38,
+    maxL: 0.8,
+    minC: 0.035,
+    maxC: 0.16,
+    hueRanges: [
+      [92, 185],
+      [335, 360],
+      [0, 28],
+    ],
+    fractionalChance: 0.48,
+    preferredPigments: [2, 3, 7, 6, 0, 8, 5],
+    bodyPigments: [2, 3, 0, 7],
+  },
+  nocturne: {
+    minL: 0.22,
+    maxL: 0.48,
+    minC: 0.04,
+    maxC: 0.19,
+    hueRanges: [
+      [165, 360],
+      [0, 25],
+    ],
+    fractionalChance: 0.35,
+    preferredPigments: [6, 7, 5, 4, 1, 8],
+    bodyPigments: [6, 7, 5, 1, 8],
+  },
+};
+
 export interface TargetGenerationOptions {
   readonly seed?: number;
   readonly minDabs?: number;
@@ -722,6 +945,7 @@ export interface TargetGenerationOptions {
   readonly minLightness?: number;
   readonly maxLightness?: number;
   readonly targetHueRange?: readonly [number, number];
+  readonly vibe?: StudioVibe;
 }
 
 export interface GeneratedTarget {
@@ -733,6 +957,7 @@ export interface GeneratedTarget {
   readonly color: spectral.Color;
   readonly isFractional?: boolean;
   readonly tossCount?: number;
+  readonly vibe?: StudioVibe;
 }
 
 function isHueInRange(hue: number, range: readonly [number, number]): boolean {
@@ -743,43 +968,168 @@ function isHueInRange(hue: number, range: readonly [number, number]): boolean {
   return h >= start || h <= end;
 }
 
+function isHueInAnyRange(
+  hue: number,
+  ranges: readonly (readonly [number, number])[],
+): boolean {
+  for (const r of ranges) {
+    if (isHueInRange(hue, r)) return true;
+  }
+  return false;
+}
+
+function angularDistanceToRange(hue: number, range: readonly [number, number]): number {
+  if (isHueInRange(hue, range)) return 0;
+  const h = ((hue % 360) + 360) % 360;
+  const s = ((range[0] % 360) + 360) % 360;
+  const e = ((range[1] % 360) + 360) % 360;
+  const d1 = Math.min(Math.abs(h - s), 360 - Math.abs(h - s));
+  const d2 = Math.min(Math.abs(h - e), 360 - Math.abs(h - e));
+  return Math.min(d1, d2);
+}
+
+function computeVibePenalty(
+  oklch: OKLChTuple,
+  minL: number,
+  maxL: number,
+  constraint: VibeConstraint,
+  targetHueRange?: readonly [number, number],
+): number {
+  const [L, C, H] = oklch;
+  let penalty = 0;
+  if (L < minL) penalty += (minL - L) * 6;
+  else if (L > maxL) penalty += (L - maxL) * 6;
+
+  if (C < constraint.minC) penalty += (constraint.minC - C) * 8;
+  else if (C > constraint.maxC) penalty += (C - constraint.maxC) * 8;
+
+  if (targetHueRange) {
+    if (C < 0.035) penalty += (0.035 - C) * 10;
+    penalty += angularDistanceToRange(H, targetHueRange) / 45;
+  } else if (constraint.hueRanges && constraint.hueRanges.length > 0 && C >= 0.015) {
+    let bestHueDist = Number.POSITIVE_INFINITY;
+    for (const r of constraint.hueRanges) {
+      const d = angularDistanceToRange(H, r);
+      if (d < bestHueDist) bestHueDist = d;
+    }
+    penalty += bestHueDist / 45;
+  }
+  return penalty;
+}
+
 /**
  * Generates a reachable target color guaranteed to be mixable in <= maxDabs
  * using 2..4 distinct pigments, avoiding near-black/near-white extremes.
- * ~38% of generated targets use realistic 1-toss or 2-toss fractional studio recipes
- * (producing nuanced pastels, dusty tones, muted greens, warm studio greys, and delicate tints),
- * while ~62% use clean integer recipes.
+ * Supports deterministic StudioVibe perceptual steering (OKLCH bounds + pigment affinity)
+ * across both clean integer recipes and realistic 1-toss / 2-toss fractional recipes.
  */
-export function generateTargetColor(options: TargetGenerationOptions = {}): GeneratedTarget {
+export function generateTargetColor(options?: TargetGenerationOptions): GeneratedTarget;
+export function generateTargetColor(
+  seed: number,
+  maxDabs?: number,
+  vibe?: StudioVibe,
+): GeneratedTarget;
+export function generateTargetColor(
+  optionsOrSeed: TargetGenerationOptions | number = {},
+  positionalMaxDabs?: number,
+  positionalVibe?: StudioVibe,
+): GeneratedTarget {
+  const options: TargetGenerationOptions =
+    typeof optionsOrSeed === 'number'
+      ? {
+          seed: optionsOrSeed,
+          maxDabs: positionalMaxDabs ?? 10,
+          vibe: positionalVibe ?? 'all',
+        }
+      : optionsOrSeed;
+
+  const vibe: StudioVibe = options.vibe && isStudioVibe(options.vibe) ? options.vibe : 'all';
+  const constraint = VIBE_CONSTRAINTS[vibe];
   const rng = options.seed !== undefined ? createRng(options.seed) : Math.random;
   const minDabs = Math.max(2, options.minDabs ?? 3);
   const maxDabs = Math.min(MAX_CLASSIC_VOLUME, Math.max(minDabs, options.maxDabs ?? 8));
   const minPigments = Math.max(2, options.minPigments ?? 2);
   const maxPigments = Math.min(4, Math.max(minPigments, options.maxPigments ?? 4));
-  const minL = options.minLightness ?? 0.28;
-  const maxL = options.maxLightness ?? 0.9;
+  const minL = options.minLightness ?? constraint.minL;
+  const maxL = options.maxLightness ?? constraint.maxL;
 
-  // Chromatic pigment indices (exclude pure white=0 and black=1 from being the only pigments)
-  const chromaticIndices = [2, 3, 4, 5, 6, 7, 8];
-  // Strong-tinting / modifier pigments where ½ Toss Half creates nuanced studio ratios
-  const strongBaseIndices = [1, 4, 5, 6, 7, 8, 2, 3];
-  // Dominant body pigments adapted to the requested lightness band
+  const chromaticIndices =
+    vibe === 'all'
+      ? [2, 3, 4, 5, 6, 7, 8]
+      : constraint.preferredPigments.filter((idx) => idx >= 2);
+  const effectiveChromatic = chromaticIndices.length > 0 ? chromaticIndices : [2, 3, 4, 5, 6, 7, 8];
+  const pigmentPool = constraint.preferredPigments;
+
+  const strongBaseIndices =
+    vibe === 'all' ? [1, 4, 5, 6, 7, 8, 2, 3] : effectiveChromatic;
   const lightBodyIndices = [0, 0, 0, 2, 3];
   const midBodyIndices = [0, 2, 3, 4, 5, 6, 7, 8];
   const darkBodyIndices = [8, 6, 7, 5, 4, 3, 1];
   const dominantBodyIndices =
-    minL >= 0.65 ? lightBodyIndices : maxL <= 0.58 ? darkBodyIndices : midBodyIndices;
+    vibe !== 'all'
+      ? constraint.bodyPigments
+      : minL >= 0.65
+        ? lightBodyIndices
+        : maxL <= 0.58
+          ? darkBodyIndices
+          : midBodyIndices;
 
-  const wantFractional = rng() < 0.38;
-  let fallback: GeneratedTarget | null = null;
+  const matchesConstraints = (oklch: OKLChTuple): boolean => {
+    const [L, C, H] = oklch;
+    if (L < minL || L > maxL) return false;
+    if (options.targetHueRange) {
+      if (C < 0.035 || !isHueInRange(H, options.targetHueRange)) return false;
+    }
+    if (vibe === 'all') return true;
+    if (constraint.customAccept) {
+      return constraint.customAccept(oklch);
+    }
+    if (C < constraint.minC || C > constraint.maxC) return false;
+    if (constraint.hueRanges && constraint.hueRanges.length > 0) {
+      if (!isHueInAnyRange(H, constraint.hueRanges)) return false;
+    }
+    return true;
+  };
 
-  for (let attempt = 0; attempt < 96; attempt++) {
+  let bestFallback: GeneratedTarget | null = null;
+  let bestPenalty = Number.POSITIVE_INFINITY;
+
+  const considerFallback = (candidate: GeneratedTarget) => {
+    if (vibe === 'all') {
+      bestFallback = candidate;
+      return;
+    }
+    const penalty = computeVibePenalty(
+      candidate.oklch,
+      minL,
+      maxL,
+      constraint,
+      options.targetHueRange,
+    );
+    if (penalty < bestPenalty) {
+      bestPenalty = penalty;
+      bestFallback = candidate;
+    }
+  };
+
+  const wantFractionalDefault = rng() < constraint.fractionalChance;
+  const maxAttempts = vibe === 'all' ? 96 : 140;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const wantFractional =
+      vibe === 'all'
+        ? wantFractionalDefault
+        : attempt < 80
+          ? rng() < constraint.fractionalChance
+          : rng() < 0.5;
+
     if (wantFractional) {
       const tossCount = rng() < 0.65 ? 1 : 2;
       const scale = tossCount === 1 ? 0.5 : 0.25;
       const baseDabs = tossCount === 1 ? 1 + Math.floor(rng() * 3) : 1 + Math.floor(rng() * 2);
       const baseVol = baseDabs * scale;
-      const maxAdded = Math.min(5, Math.floor(maxDabs - baseVol));
+      const maxAddedCap = vibe === 'all' ? 5 : tossCount === 2 ? 4 : 5;
+      const maxAdded = Math.min(maxAddedCap, Math.floor(maxDabs - baseVol));
       if (maxAdded < 1) continue;
 
       const addedDabs = 1 + Math.floor(rng() * maxAdded);
@@ -788,12 +1138,14 @@ export function generateTargetColor(options: TargetGenerationOptions = {}): Gene
       // Base mix before tossHalf (1-2 distinct pigments)
       const basePigmentCount = baseDabs === 1 ? 1 : rng() < 0.55 ? 2 : 1;
       const baseChosen: number[] = [];
-      while (baseChosen.length < basePigmentCount) {
+      let guard = 0;
+      while (baseChosen.length < basePigmentCount && guard++ < 16) {
         const idx = strongBaseIndices[Math.floor(rng() * strongBaseIndices.length)];
         if (!baseChosen.includes(idx)) baseChosen.push(idx);
       }
+      if (baseChosen.length === 0) continue;
       for (const idx of baseChosen) counts[idx] += scale;
-      for (let r = basePigmentCount; r < baseDabs; r++) {
+      for (let r = baseChosen.length; r < baseDabs; r++) {
         const idx = baseChosen[Math.floor(rng() * baseChosen.length)];
         counts[idx] += scale;
       }
@@ -803,24 +1155,24 @@ export function generateTargetColor(options: TargetGenerationOptions = {}): Gene
       const allChosen = new Set<number>(baseChosen);
       const addedPool: number[] = [];
 
-      // Ensure at least one dominant body pigment (often White or earth/chromatic)
+      const dominantProb = vibe === 'all' ? 0.55 : 0.65;
       const firstAdded =
-        rng() < 0.55
+        rng() < dominantProb
           ? dominantBodyIndices[Math.floor(rng() * dominantBodyIndices.length)]
-          : Math.floor(rng() * PIGMENT_COUNT);
+          : pigmentPool[Math.floor(rng() * pigmentPool.length)];
       allChosen.add(firstAdded);
       addedPool.push(firstAdded);
 
-      // Ensure at least one chromatic pigment exists across the recipe
       const hasChromatic = () => Array.from(allChosen).some((i) => i >= 2);
       if (!hasChromatic()) {
-        const chrom = chromaticIndices[Math.floor(rng() * chromaticIndices.length)];
+        const chrom = effectiveChromatic[Math.floor(rng() * effectiveChromatic.length)];
         allChosen.add(chrom);
         addedPool.push(chrom);
       }
 
-      while (allChosen.size < targetDistinct && addedPool.length < addedDabs) {
-        const idx = Math.floor(rng() * PIGMENT_COUNT);
+      let pickGuard = 0;
+      while (allChosen.size < targetDistinct && addedPool.length < addedDabs && pickGuard++ < 20) {
+        const idx = pigmentPool[Math.floor(rng() * pigmentPool.length)];
         if (!allChosen.has(idx)) {
           allChosen.add(idx);
           addedPool.push(idx);
@@ -841,7 +1193,6 @@ export function generateTargetColor(options: TargetGenerationOptions = {}): Gene
         remainingAdded--;
       }
 
-      // Verify at least one pigment remains genuinely fractional (not accidentally integer)
       let hasFractionalPigment = false;
       for (let i = 0; i < PIGMENT_COUNT; i++) {
         if (counts[i] > 0 && Math.abs(counts[i] - Math.round(counts[i])) > 1e-3) {
@@ -867,22 +1218,26 @@ export function generateTargetColor(options: TargetGenerationOptions = {}): Gene
         color,
         isFractional: true,
         tossCount,
+        vibe,
       };
 
-      fallback = result;
-      if (oklch[0] < minL || oklch[0] > maxL) continue;
-      if (options.targetHueRange) {
-        if (oklch[1] < 0.035 || !isHueInRange(oklch[2], options.targetHueRange)) continue;
-      }
-      return result;
+      considerFallback(result);
+      if (matchesConstraints(oklch)) return result;
+      continue;
     }
 
     const numPigments = minPigments + Math.floor(rng() * (maxPigments - minPigments + 1));
     const totalDabs = Math.max(numPigments, minDabs + Math.floor(rng() * (maxDabs - minDabs + 1)));
 
-    // Pick at least 1 chromatic pigment, then remaining distinct pigments from full palette
     const chosen = new Set<number>();
-    chosen.add(chromaticIndices[Math.floor(rng() * chromaticIndices.length)]);
+    chosen.add(effectiveChromatic[Math.floor(rng() * effectiveChromatic.length)]);
+    if (vibe !== 'all' && rng() < 0.6) {
+      chosen.add(dominantBodyIndices[Math.floor(rng() * dominantBodyIndices.length)]);
+    }
+    let pickGuard = 0;
+    while (chosen.size < numPigments && pickGuard++ < 24) {
+      chosen.add(pigmentPool[Math.floor(rng() * pigmentPool.length)]);
+    }
     while (chosen.size < numPigments) {
       chosen.add(Math.floor(rng() * PIGMENT_COUNT));
     }
@@ -892,7 +1247,10 @@ export function generateTargetColor(options: TargetGenerationOptions = {}): Gene
     for (const idx of chosenList) counts[idx] = 1;
     let remaining = totalDabs - chosenList.length;
     while (remaining > 0) {
-      const idx = chosenList[Math.floor(rng() * chosenList.length)];
+      const idx =
+        vibe !== 'all' && rng() < 0.45 && chosenList.includes(dominantBodyIndices[0])
+          ? dominantBodyIndices[0]
+          : chosenList[Math.floor(rng() * chosenList.length)];
       counts[idx] += 1;
       remaining--;
     }
@@ -910,18 +1268,14 @@ export function generateTargetColor(options: TargetGenerationOptions = {}): Gene
       color,
       isFractional: false,
       tossCount: 0,
+      vibe,
     };
 
-    fallback = result;
-
-    if (oklch[0] < minL || oklch[0] > maxL) continue;
-    if (options.targetHueRange) {
-      if (oklch[1] < 0.035 || !isHueInRange(oklch[2], options.targetHueRange)) continue;
-    }
-    return result;
+    considerFallback(result);
+    if (matchesConstraints(oklch)) return result;
   }
 
-  return fallback!;
+  return bestFallback!;
 }
 
 /**

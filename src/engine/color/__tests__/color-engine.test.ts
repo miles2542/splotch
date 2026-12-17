@@ -6,6 +6,7 @@ import {
   PALETTE,
   PIGMENT_COUNT,
   PIGMENT_IDS,
+  STUDIO_VIBES,
   addDab,
   buildOptimalPlaySteps,
   canTossHalf,
@@ -32,6 +33,7 @@ import {
   mixPigmentsToHex,
   scoreFromDeltaE,
   setRatio,
+  solveOptimalRecipe,
   solveRecipe,
   srgbToHex,
   tossHalf,
@@ -608,5 +610,47 @@ describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 
     expect(meanGenScore).toBeGreaterThanOrEqual(98);
     expect(minGenScore).toBeGreaterThanOrEqual(95);
     expect(pass95Count).toBe(50);
+  });
+
+  it('generates distinct, reachable (>=94% solver match), deterministic targets for all 9 StudioVibe values quickly', () => {
+    expect(STUDIO_VIBES).toHaveLength(9);
+
+    for (const vibeDef of STUDIO_VIBES) {
+      const seenHexes = new Set<string>();
+      const startMs = performance.now();
+
+      for (let i = 0; i < 6; i++) {
+        const seed = 9001 + i * 1337;
+        const t1 = generateTargetColor(seed, 8, vibeDef.id);
+        const t2 = generateTargetColor({ seed, maxDabs: 8, vibe: vibeDef.id });
+
+        // Deterministic across positional and options overloads
+        expect(t1.hex).toBe(t2.hex);
+        expect(t1.vibe).toBe(vibeDef.id);
+        expect(t1.totalDabs).toBeLessThanOrEqual(8);
+        expect(t1.distinctPigments).toBeGreaterThanOrEqual(2);
+        seenHexes.add(t1.hex);
+
+        const solved = solveOptimalRecipe(t1.hex, { maxDabs: 10 });
+        expect(
+          solved.score,
+          `vibe=${vibeDef.id} seed=${seed} hex=${t1.hex}`,
+        ).toBeGreaterThanOrEqual(94);
+      }
+
+      const avgGenMs = (performance.now() - startMs) / 6;
+      expect(avgGenMs, `vibe=${vibeDef.id} generation latency`).toBeLessThan(15);
+      expect(seenHexes.size, `vibe=${vibeDef.id} distinctness`).toBeGreaterThanOrEqual(4);
+    }
+
+    // Pastels vibe should be markedly lighter on average than Nocturne vibe
+    let pastelSumL = 0;
+    let nocturneSumL = 0;
+    for (let i = 0; i < 8; i++) {
+      pastelSumL += generateTargetColor(700 + i * 97, 8, 'pastels').oklch[0];
+      nocturneSumL += generateTargetColor(700 + i * 97, 8, 'nocturne').oklch[0];
+    }
+    expect(pastelSumL / 8).toBeGreaterThan(0.72);
+    expect(nocturneSumL / 8).toBeLessThan(0.5);
   });
 });

@@ -4,16 +4,19 @@ import {
   createPigmentMix,
   deltaE00,
   generateTargetColor,
+  isStudioVibe,
   mixPigmentsToHex,
   scoreFromDeltaE,
   tossHalf,
   type GeneratedTarget,
   type PigmentAmounts,
   type SlabAction,
+  type StudioVibe,
 } from '../engine/color';
+import { formatCustomColorTitle } from './colorInspector';
 import { getNearestColorName } from './colorNames';
 
-export type GameMode = 'daily' | 'endless' | 'challenge';
+export type GameMode = 'daily' | 'endless' | 'challenge' | 'custom';
 export type ThemeMode = 'light' | 'dark';
 export type DarkMatMode = 'munsell_n5' | 'dim_slate';
 export type Handedness = 'right' | 'left';
@@ -31,6 +34,8 @@ export interface ActiveTarget {
   readonly colorName: string;
   readonly dailyNumber?: number;
   readonly dateKey?: string;
+  readonly vibe?: StudioVibe;
+  readonly customSource?: 'picker' | 'photo';
   readonly generated?: GeneratedTarget;
   readonly challenge?: FriendChallenge;
 }
@@ -76,6 +81,7 @@ export interface SplotchSettings {
   vibrationEnabled: boolean;
   hasSeenOnboarding: boolean;
   playerName: string;
+  endlessVibe: StudioVibe;
 }
 
 export interface PersistedSplotchState {
@@ -144,23 +150,42 @@ export function getDailyTarget(dateKey: string = getTodayDateKey()): ActiveTarge
   };
 }
 
-export function createEndlessTarget(seed?: number): ActiveTarget {
+export function createEndlessTarget(
+  seed?: number,
+  vibe: StudioVibe = 'all',
+): ActiveTarget {
   const resolvedSeed = seed ?? ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
+  const resolvedVibe: StudioVibe = isStudioVibe(vibe) ? vibe : 'all';
   const generated = generateTargetColor({
     seed: resolvedSeed,
     minDabs: 3,
     maxDabs: 8,
     minPigments: 2,
     maxPigments: 4,
-    minLightness: 0.3,
-    maxLightness: 0.88,
+    vibe: resolvedVibe,
+    ...(resolvedVibe === 'all' ? { minLightness: 0.3, maxLightness: 0.88 } : {}),
   });
   const colorName = getNearestColorName(generated.hex).name;
   return {
     mode: 'endless',
     hex: generated.hex.toUpperCase(),
     colorName,
+    vibe: resolvedVibe,
     generated,
+  };
+}
+
+export function createCustomTarget(
+  rawHex: string,
+  source: 'picker' | 'photo' = 'picker',
+): ActiveTarget {
+  const hex = normalizeHexParam(rawHex) ?? '#8FA368';
+  const colorName = formatCustomColorTitle(hex);
+  return {
+    mode: 'custom',
+    hex,
+    colorName,
+    customSource: source,
   };
 }
 
@@ -240,6 +265,7 @@ export function createDefaultState(): PersistedSplotchState {
       vibrationEnabled: true,
       hasSeenOnboarding: false,
       playerName: '',
+      endlessVibe: 'all',
     },
     dailyCompleted: {},
     history: [],
@@ -264,6 +290,9 @@ export function loadPersistedState(): PersistedSplotchState {
       typeof rawSettings.vibrationEnabled === 'boolean'
         ? rawSettings.vibrationEnabled
         : fallback.settings.vibrationEnabled;
+    const mergedVibe: StudioVibe = isStudioVibe(rawSettings.endlessVibe)
+      ? rawSettings.endlessVibe
+      : fallback.settings.endlessVibe;
 
     return {
       version: 1,
@@ -272,6 +301,7 @@ export function loadPersistedState(): PersistedSplotchState {
         ...rawSettings,
         volume: mergedVolume,
         vibrationEnabled: mergedVibration,
+        endlessVibe: mergedVibe,
       },
       dailyCompleted:
         parsed.dailyCompleted && typeof parsed.dailyCompleted === 'object'

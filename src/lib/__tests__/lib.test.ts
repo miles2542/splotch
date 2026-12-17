@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { addDab, clearMix, createPigmentMix, tossHalf, undo } from '../../engine/color';
-import { inspectTargetColor } from '../colorInspector';
+import { formatCustomColorTitle, inspectTargetColor } from '../colorInspector';
 import { getNearestColorName, STUDIO_COLOR_NAMES } from '../colorNames';
 import {
   buildChallengeUrl,
   computeClosenessArc,
   computeDailyStreak,
   computeRolling7DayStats,
+  createCustomTarget,
   createDefaultState,
+  createEndlessTarget,
   getDailyNumber,
   getDailyTarget,
   getIslandSurfaceHex,
@@ -16,6 +18,12 @@ import {
   recordRoundResult,
   savePersistedState,
 } from '../gameState';
+import {
+  evaluateGamutCeiling,
+  extractDominantPhotoColors,
+  normalizeHexInput,
+  QUICK_PICK_SWATCHES,
+} from '../paletteStudio';
 import {
   buildRecipeStripItems,
   buildSpoilerFreeShareText,
@@ -323,5 +331,112 @@ describe('Splotch Studio UI Libs', () => {
         value: origStorage,
       });
     }
+  });
+
+  it('persists endlessVibe in gameState and falls back to all on invalid stored value', () => {
+    const origStorage = globalThis.localStorage;
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: () => null,
+      length: 0,
+    } as Storage;
+
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: mockStorage,
+      });
+
+      const fresh = createDefaultState();
+      expect(fresh.settings.endlessVibe).toBe('all');
+
+      savePersistedState({
+        ...fresh,
+        settings: { ...fresh.settings, endlessVibe: 'botanical' },
+      });
+      expect(loadPersistedState().settings.endlessVibe).toBe('botanical');
+
+      // Endless target preserves selected vibe
+      const endlessTarget = createEndlessTarget(12345, 'botanical');
+      expect(endlessTarget.mode).toBe('endless');
+      expect(endlessTarget.vibe).toBe('botanical');
+
+      // Invalid stored vibe gracefully falls back to 'all'
+      store.set(
+        'splotch_state_v1',
+        JSON.stringify({
+          ...fresh,
+          settings: { ...fresh.settings, endlessVibe: 'not_a_real_vibe' },
+        }),
+      );
+      expect(loadPersistedState().settings.endlessVibe).toBe('all');
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: origStorage,
+      });
+    }
+  });
+
+  it('normalizes custom hex inputs, builds custom targets, evaluates gamut ceiling, and extracts diverse photo colors', () => {
+    expect(normalizeHexInput('c46548')).toBe('#C46548');
+    expect(normalizeHexInput('#abc')).toBe('#AABBCC');
+    expect(normalizeHexInput('not-hex')).toBeNull();
+    expect(QUICK_PICK_SWATCHES).toHaveLength(8);
+
+    const custom = createCustomTarget('c46548', 'picker');
+    expect(custom.mode).toBe('custom');
+    expect(custom.hex).toBe('#C46548');
+    expect(custom.customSource).toBe('picker');
+    expect(custom.colorName).toBe(formatCustomColorTitle('#C46548'));
+    expect(custom.colorName.length).toBeGreaterThan(4);
+
+    // Physical studio color -> easy or close mixable
+    const terracottaReport = evaluateGamutCeiling('#C46548');
+    expect(terracottaReport.maxScore).toBeGreaterThanOrEqual(92);
+    expect(['easy', 'close']).toContain(terracottaReport.tier);
+    expect(terracottaReport.summary).toContain('mixable');
+
+    // Pure neon digital green -> out of physical paint gamut
+    const neonReport = evaluateGamutCeiling('#00FF00');
+    expect(neonReport.tier).toBe('out_of_gamut');
+    expect(neonReport.maxScore).toBeLessThan(92);
+    expect(neonReport.summary).toContain('Out of paint gamut');
+    expect(neonReport.closestHex).toMatch(/^#[0-9A-F]{6}$/);
+
+    // Photo palette extraction picks distinct colors from a synthetic 5-band RGBA image
+    const w = 50;
+    const h = 10;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    const bands: [number, number, number][] = [
+      [196, 101, 72],
+      [143, 163, 104],
+      [29, 61, 166],
+      [243, 225, 177],
+      [168, 40, 84],
+    ];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const [r, g, b] = bands[Math.floor(x / 10)];
+        const idx = (y * w + x) * 4;
+        rgba[idx] = r;
+        rgba[idx + 1] = g;
+        rgba[idx + 2] = b;
+        rgba[idx + 3] = 255;
+      }
+    }
+    const extracted = extractDominantPhotoColors(rgba, w, h, 5);
+    expect(extracted).toHaveLength(5);
+    expect(new Set(extracted).size).toBe(5);
   });
 });
