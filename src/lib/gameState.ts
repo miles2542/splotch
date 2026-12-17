@@ -80,6 +80,7 @@ export interface SplotchSettings {
   volume: number;
   vibrationEnabled: boolean;
   hasSeenOnboarding: boolean;
+  hasSeenTour: boolean;
   playerName: string;
   endlessVibe: StudioVibe;
 }
@@ -264,6 +265,7 @@ export function createDefaultState(): PersistedSplotchState {
       volume: 0.85,
       vibrationEnabled: true,
       hasSeenOnboarding: false,
+      hasSeenTour: false,
       playerName: '',
       endlessVibe: 'all',
     },
@@ -290,6 +292,10 @@ export function loadPersistedState(): PersistedSplotchState {
       typeof rawSettings.vibrationEnabled === 'boolean'
         ? rawSettings.vibrationEnabled
         : fallback.settings.vibrationEnabled;
+    const mergedHasSeenTour =
+      typeof rawSettings.hasSeenTour === 'boolean'
+        ? rawSettings.hasSeenTour
+        : fallback.settings.hasSeenTour;
     const mergedVibe: StudioVibe = isStudioVibe(rawSettings.endlessVibe)
       ? rawSettings.endlessVibe
       : fallback.settings.endlessVibe;
@@ -301,6 +307,7 @@ export function loadPersistedState(): PersistedSplotchState {
         ...rawSettings,
         volume: mergedVolume,
         vibrationEnabled: mergedVibration,
+        hasSeenTour: mergedHasSeenTour,
         endlessVibe: mergedVibe,
       },
       dailyCompleted:
@@ -323,6 +330,19 @@ export function savePersistedState(state: PersistedSplotchState): void {
   } catch {
     // Ignore storage quota or private-browsing errors cleanly
   }
+}
+
+/**
+ * Resets streaks, round history, daily completions, and swatchbook unlocks while
+ * preserving the player's studio preferences (theme, ground, handedness, audio, tour).
+ */
+export function resetProgress(state: PersistedSplotchState): PersistedSplotchState {
+  return {
+    ...state,
+    dailyCompleted: {},
+    history: [],
+    swatchbook: {},
+  };
 }
 
 export function recordRoundResult(

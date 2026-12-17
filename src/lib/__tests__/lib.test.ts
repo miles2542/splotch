@@ -16,7 +16,9 @@ import {
   loadPersistedState,
   parseChallengeFromSearch,
   recordRoundResult,
+  resetProgress,
   savePersistedState,
+  type PersistedSplotchState,
 } from '../gameState';
 import {
   evaluateGamutCeiling,
@@ -438,5 +440,105 @@ describe('Splotch Studio UI Libs', () => {
     const extracted = extractDominantPhotoColors(rgba, w, h, 5);
     expect(extracted).toHaveLength(5);
     expect(new Set(extracted).size).toBe(5);
+  });
+
+  it('resetProgress wipes streaks, history, daily completion, and swatchbook while preserving user settings', () => {
+    const base = createDefaultState();
+    let state: PersistedSplotchState = {
+      ...base,
+      settings: {
+        ...base.settings,
+        theme: 'dark',
+        darkMat: 'dim_slate',
+        handedness: 'left',
+        muted: true,
+        volume: 0.35,
+        vibrationEnabled: false,
+        hasSeenTour: true,
+        endlessVibe: 'autumn',
+      },
+    };
+
+    const daily = getDailyTarget('2026-12-18');
+    state = recordRoundResult(state, {
+      target: daily,
+      mixHex: daily.hex,
+      score: 97.2,
+      deltaE: 1.1,
+      dabsUsed: 5,
+      now: new Date('2026-12-18T08:00:00Z'),
+    }).state;
+
+    expect(Object.keys(state.dailyCompleted)).toHaveLength(1);
+    expect(state.history).toHaveLength(1);
+    expect(Object.keys(state.swatchbook)).toHaveLength(1);
+    expect(computeDailyStreak(state.dailyCompleted, '2026-12-18')).toBe(1);
+
+    const cleared = resetProgress(state);
+    expect(cleared.dailyCompleted).toEqual({});
+    expect(cleared.history).toEqual([]);
+    expect(cleared.swatchbook).toEqual({});
+    expect(computeDailyStreak(cleared.dailyCompleted, '2026-12-18')).toBe(0);
+
+    // User preferences remain completely intact
+    expect(cleared.settings.theme).toBe('dark');
+    expect(cleared.settings.darkMat).toBe('dim_slate');
+    expect(cleared.settings.handedness).toBe('left');
+    expect(cleared.settings.muted).toBe(true);
+    expect(cleared.settings.volume).toBe(0.35);
+    expect(cleared.settings.vibrationEnabled).toBe(false);
+    expect(cleared.settings.hasSeenTour).toBe(true);
+    expect(cleared.settings.endlessVibe).toBe('autumn');
+  });
+
+  it('persists hasSeenTour in gameState and falls back to false on missing or invalid stored values', () => {
+    const origStorage = globalThis.localStorage;
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: () => null,
+      length: 0,
+    } as Storage;
+
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: mockStorage,
+      });
+
+      const fresh = createDefaultState();
+      expect(fresh.settings.hasSeenTour).toBe(false);
+      expect(loadPersistedState().settings.hasSeenTour).toBe(false);
+
+      savePersistedState({
+        ...fresh,
+        settings: { ...fresh.settings, hasSeenTour: true },
+      });
+      expect(loadPersistedState().settings.hasSeenTour).toBe(true);
+
+      // Invalid stored type gracefully falls back to false
+      store.set(
+        'splotch_state_v1',
+        JSON.stringify({
+          ...fresh,
+          settings: { ...fresh.settings, hasSeenTour: 'yes' },
+        }),
+      );
+      expect(loadPersistedState().settings.hasSeenTour).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: origStorage,
+      });
+    }
   });
 });
