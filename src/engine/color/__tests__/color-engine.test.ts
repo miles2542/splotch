@@ -7,6 +7,7 @@ import {
   PIGMENT_COUNT,
   PIGMENT_IDS,
   addDab,
+  buildOptimalPlaySteps,
   canTossHalf,
   ciede2000,
   clear,
@@ -380,55 +381,68 @@ describe('3-stage <=10-dab recipe solver & reachable target generator', () => {
 });
 
 describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 60+ solver stress', () => {
-  it('enforces MIN_TOSS_VOLUME floor so repeated tossHalf never drops below 0.5 dabs or formats as x0', () => {
-    expect(MIN_TOSS_VOLUME).toBe(1.0);
+  it('enforces MIN_TOSS_VOLUME = 0.25 floor (1.0 -> 0.5 -> 0.25 -> 0.125) and formats fractional dabs honestly', () => {
+    expect(MIN_TOSS_VOLUME).toBe(0.25);
 
-    // 4-dab mix: 4 -> 2 -> 1 -> 0.5 -> blocked no-op at 0.5
+    // 1-dab mix: 1.0 -> 0.5 -> 0.25 -> 0.125 -> blocked no-op at 0.125
     let mix = createPigmentMix('classic_10dab');
-    mix = addDab(mix, 'titanium_white', 1);
     mix = addDab(mix, 'mars_black', 1);
-    mix = addDab(mix, 'yellow_ochre', 1);
-    mix = addDab(mix, 'cadmium_red', 1);
 
     expect(canTossHalf(mix)).toBe(true);
-    mix = tossHalf(mix); // 2.0
-    expect(totalVolume(mix)).toBeCloseTo(2.0, 10);
-    expect(canTossHalf(mix)).toBe(true);
-
-    mix = tossHalf(mix); // 1.0
-    expect(totalVolume(mix)).toBeCloseTo(1.0, 10);
-    expect(canTossHalf(mix)).toBe(true);
-
     mix = tossHalf(mix); // 0.5
     expect(totalVolume(mix)).toBeCloseTo(0.5, 10);
-    expect(mix.amounts.titanium_white).toBeCloseTo(0.125, 10);
+    expect(canTossHalf(mix)).toBe(true);
+
+    mix = tossHalf(mix); // 0.25
+    expect(totalVolume(mix)).toBeCloseTo(0.25, 10);
+    expect(canTossHalf(mix)).toBe(true);
+
+    mix = tossHalf(mix); // 0.125
+    expect(totalVolume(mix)).toBeCloseTo(0.125, 10);
+    expect(mix.amounts.mars_black).toBeCloseTo(0.125, 10);
     expect(canTossHalf(mix)).toBe(false);
 
-    // Further tossHalf calls are strict no-ops (no history entry, no drop below 0.5)
+    // Further tossHalf calls are strict no-ops (no history entry, no drop below 0.125)
     const beforeBlocked = mix;
     mix = tossHalf(mix);
     expect(mix).toBe(beforeBlocked);
-    expect(totalVolume(mix)).toBeCloseTo(0.5, 10);
+    expect(totalVolume(mix)).toBeCloseTo(0.125, 10);
     expect(isEmptyMix(mix)).toBe(false);
     expect(mixPigments(mix)).not.toBeNull();
     expect(mixPigmentsFastXYZ(mix)).not.toBeNull();
 
-    // Undoing the 0.5 tossHalf restores 1.0 cleanly
+    // Undoing the 0.125 tossHalf restores 0.25 cleanly
     const restored = undo(mix);
-    expect(totalVolume(restored)).toBeCloseTo(1.0, 10);
+    expect(totalVolume(restored)).toBeCloseTo(0.25, 10);
     expect(canTossHalf(restored)).toBe(true);
+
+    // Multi-round workflow: 1 Black + 1 Red -> tossHalf (0.5+0.5) -> +1 White -> tossHalf (0.25+0.25+0.5)
+    let multi = createPigmentMix('classic_10dab');
+    multi = addDab(multi, 'mars_black', 1);
+    multi = addDab(multi, 'cadmium_red', 1);
+    multi = tossHalf(multi);
+    expect(multi.amounts.mars_black).toBeCloseTo(0.5, 10);
+    expect(multi.amounts.cadmium_red).toBeCloseTo(0.5, 10);
+    multi = addDab(multi, 'titanium_white', 1);
+    expect(canTossHalf(multi)).toBe(true);
+    multi = tossHalf(multi);
+    expect(multi.amounts.mars_black).toBeCloseTo(0.25, 10);
+    expect(multi.amounts.cadmium_red).toBeCloseTo(0.25, 10);
+    expect(multi.amounts.titanium_white).toBeCloseTo(0.5, 10);
 
     // formatDabCount never formats any non-zero pigment amount as "0" or "0.0"
     expect(formatDabCount(0)).toBe('0');
     expect(formatDabCount(-1)).toBe('0');
     expect(formatDabCount(Number.NaN)).toBe('0');
     expect(formatDabCount(0.001)).toBe('<0.1');
-    expect(formatDabCount(0.04)).toBe('<0.1');
+    expect(formatDabCount(0.06)).toBe('<0.1');
     expect(formatDabCount(0.09)).toBe('<0.1');
-    expect(formatDabCount(0.125)).toBe('0.1');
-    expect(formatDabCount(0.25)).toBe('0.3');
+    expect(formatDabCount(0.125)).toBe('0.13');
+    expect(formatDabCount(0.25)).toBe('0.25');
     expect(formatDabCount(0.5)).toBe('0.5');
+    expect(formatDabCount(0.75)).toBe('0.75');
     expect(formatDabCount(1)).toBe('1');
+    expect(formatDabCount(1.25)).toBe('1.25');
     expect(formatDabCount(1.5)).toBe('1.5');
     expect(formatDabCount(3.0)).toBe('3');
   });
@@ -518,15 +532,38 @@ describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 
     const timings: number[] = [];
     const scores: number[] = [];
     const deltaEs: number[] = [];
+    let fractionalTargets = 0;
+    let integerTargets = 0;
 
     for (const target of generated) {
+      if (target.isFractional) fractionalTargets++;
+      else integerTargets++;
+
       const res = solveRecipe(target.hex, { maxDabs: 10 });
       timings.push(res.elapsedMs);
       scores.push(res.score);
       deltaEs.push(res.deltaE);
       expect(res.totalDabs).toBeLessThanOrEqual(10);
-      expect(res.totalDabs).toBeGreaterThanOrEqual(1);
+      expect(res.totalDabs).toBeGreaterThanOrEqual(0.25);
+
+      // Verify exact Watch Optimal replayability via buildOptimalPlaySteps + exact === score parity
+      const steps = buildOptimalPlaySteps(res.amounts);
+      let sim = createPigmentMix('classic_10dab');
+      for (const step of steps) {
+        if (step.type === 'ADD_DAB') sim = addDab(sim, step.pigmentId, step.delta);
+        else if (step.type === 'TOSS_HALF') sim = tossHalf(sim);
+      }
+      const replayedHex = mixPigmentsToHex(sim)!;
+      expect(replayedHex).toBe(res.hex);
+      const playerCoaching = getArtistCoaching(replayedHex, target.hex);
+      expect(playerCoaching.deltaE).toBe(res.deltaE);
+      expect(playerCoaching.score).toBe(res.score);
     }
+
+    // Both integer and fractional toss-half targets should be well represented (~35-40% fractional)
+    expect(fractionalTargets).toBeGreaterThanOrEqual(12);
+    expect(fractionalTargets).toBeLessThanOrEqual(28);
+    expect(integerTargets).toBeGreaterThanOrEqual(22);
 
     // Curated adversarial targets: high-ratio near-white, very dark, muted earth, saturated primaries/secondaries
     const highRatioIceBlue = mixPigmentsToHex({ titanium_white: 9, phthalo_blue: 1 })!;

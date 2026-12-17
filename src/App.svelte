@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import {
     addDab,
+    buildOptimalPlaySteps,
     canAddDab,
     canTossHalf,
     clearMix,
@@ -17,7 +18,6 @@
     undo,
     type CoachingResult,
     type PigmentDef,
-    type PigmentId,
     type PigmentMix,
     type SolverResult,
   } from './engine/color';
@@ -434,32 +434,50 @@
     slab.setTargetColor(hexToSRGB(optimal.hex));
     syncBlendFromSlab();
 
-    const dabQueue: PigmentId[] = [];
-    for (const [id, count] of Object.entries(optimal.amounts) as [PigmentId, number][]) {
-      const n = Math.round(count);
-      for (let i = 0; i < n; i++) dabQueue.push(id);
+    const playSteps = buildOptimalPlaySteps(optimal.amounts);
+    const dabCount = playSteps.filter((s) => s.type === 'ADD_DAB').length;
+
+    // Slower, legible dab-by-dab drop (~260-340ms cadence) with real Toss Half pauses
+    const stepMs =
+      dabCount <= 5
+        ? 320
+        : Math.max(260, Math.min(340, Math.round(1900 / Math.max(1, dabCount))));
+    let cursorMs = 150;
+    let droppedCount = 0;
+
+    for (const step of playSteps) {
+      if (step.type === 'ADD_DAB') {
+        const pid = step.pigmentId;
+        const dropIndex = droppedCount++;
+        const scheduledAt = cursorMs;
+        replayTimers.push(
+          setTimeout(() => {
+            if (myToken !== replayToken) return;
+            const pigHex = PIGMENT_BY_ID[pid].hex;
+            const placement = slab.dropDab(hexToSRGB(pigHex));
+            spawnTubeSqueezeAndPlop(pigHex, placement.x, placement.y);
+            syncBlendFromSlab();
+            audioBridge.onDab(dropIndex % 9, dropIndex + 1);
+          }, scheduledAt),
+        );
+        cursorMs += stepMs;
+      } else if (step.type === 'TOSS_HALF') {
+        const tossAt = cursorMs + 140;
+        replayTimers.push(
+          setTimeout(() => {
+            if (myToken !== replayToken) return;
+            slab.smoothFinishBlend();
+            slab.tossHalf();
+            syncBlendFromSlab();
+            tossPulseKey += 1;
+            audioBridge.onTossHalf();
+          }, tossAt),
+        );
+        cursorMs = tossAt + 420;
+      }
     }
 
-    // Slower, legible dab-by-dab drop (~260-340ms cadence)
-    const stepMs =
-      dabQueue.length <= 5
-        ? 320
-        : Math.max(260, Math.min(340, Math.round(1900 / Math.max(1, dabQueue.length))));
-    const initialBeatMs = 150;
-
-    dabQueue.forEach((pid, idx) => {
-      const t = setTimeout(() => {
-        if (myToken !== replayToken) return;
-        const pigHex = PIGMENT_BY_ID[pid].hex;
-        const placement = slab.dropDab(hexToSRGB(pigHex));
-        spawnTubeSqueezeAndPlop(pigHex, placement.x, placement.y);
-        syncBlendFromSlab();
-        audioBridge.onDab(idx % 9, idx + 1);
-      }, initialBeatMs + idx * stepMs);
-      replayTimers.push(t);
-    });
-
-    const swirlStartMs = initialBeatMs + dabQueue.length * stepMs + 220;
+    const swirlStartMs = cursorMs + 220;
     replayTimers.push(
       setTimeout(() => {
         if (myToken !== replayToken) return;

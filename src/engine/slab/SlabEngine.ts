@@ -1,4 +1,5 @@
 import { hexToSRGB } from '../color/mix';
+import { MIN_TOSS_VOLUME, VOLUME_EPSILON } from '../color/pigments';
 import { Canvas2DSlabRenderer } from './canvas2dRenderer';
 import {
   clamp,
@@ -34,8 +35,6 @@ export const MAX_SLAB_SNAPSHOTS = 12;
 
 const DEFAULT_SURFACE_HEX = '#EFECE6';
 const DEFAULT_BLADE_WIDTH = 0.125;
-const VOLUME_EPSILON = 1e-6;
-const MIN_TOSS_VOLUME = 1.0;
 const TOSS_ANIM_MS = 240;
 const FINISH_ANIM_MS = 220;
 const HOMOGENEITY_THROTTLE_MS = 250;

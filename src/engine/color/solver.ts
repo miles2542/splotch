@@ -1,10 +1,14 @@
 import type spectral from 'spectral.js';
 import {
   MAX_CLASSIC_VOLUME,
+  MIN_TOSS_VOLUME,
   PIGMENT_COUNT,
   PIGMENT_IDS,
+  VOLUME_EPSILON,
   arrayToAmounts,
   type PigmentAmounts,
+  type PigmentId,
+  type SlabAction,
 } from './pigments';
 import {
   PIGMENT_KS,
@@ -195,8 +199,113 @@ function evaluateCountsFast(counts: ArrayLike<number>, targetLab: LabTuple): num
   return ciede2000(_tmpLab, targetLab);
 }
 
+/**
+ * Converts an integer or quarter-dab (0.25/0.5/0.75) recipe into an exact, playable
+ * sequence of ADD_DAB and TOSS_HALF actions respecting MAX_CLASSIC_VOLUME and MIN_TOSS_VOLUME.
+ */
+export function buildOptimalPlaySteps(amounts: Readonly<PigmentAmounts>): SlabAction[] {
+  const quarters = new Int32Array(PIGMENT_COUNT);
+  let hasQuarters = false;
+  let hasHalves = false;
+
+  for (let i = 0; i < PIGMENT_COUNT; i++) {
+    const v = amounts[PIGMENT_IDS[i]] ?? 0;
+    if (!Number.isFinite(v) || v <= 1e-4) continue;
+    const q = Math.round(v * 4);
+    quarters[i] = q;
+    if (q % 2 === 1) hasQuarters = true;
+    else if (q % 4 === 2) hasHalves = true;
+  }
+
+  const steps: SlabAction[] = [];
+  const pushDabs = (idx: number, count: number) => {
+    const pigmentId: PigmentId = PIGMENT_IDS[idx];
+    for (let k = 0; k < count; k++) {
+      steps.push({ type: 'ADD_DAB', pigmentId, delta: 1 });
+    }
+  };
+
+  if (hasQuarters) {
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      if (quarters[i] % 2 === 1) pushDabs(i, 1);
+    }
+    steps.push({ type: 'TOSS_HALF' });
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      if (Math.floor((quarters[i] % 4) / 2) === 1) pushDabs(i, 1);
+    }
+    steps.push({ type: 'TOSS_HALF' });
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      const whole = Math.floor(quarters[i] / 4);
+      if (whole > 0) pushDabs(i, whole);
+    }
+    return steps;
+  }
+
+  if (hasHalves) {
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      if (quarters[i] % 4 === 2) pushDabs(i, 1);
+    }
+    steps.push({ type: 'TOSS_HALF' });
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      const whole = Math.floor(quarters[i] / 4);
+      if (whole > 0) pushDabs(i, whole);
+    }
+    return steps;
+  }
+
+  for (let i = 0; i < PIGMENT_COUNT; i++) {
+    const whole = Math.floor(quarters[i] / 4);
+    if (whole > 0) pushDabs(i, whole);
+  }
+  return steps;
+}
+
+function isPlayableFractionalCounts(counts: ArrayLike<number>, maxDabs: number): boolean {
+  let vol = 0;
+  let hasQuarters = false;
+  let hasHalves = false;
+  let qCount = 0;
+  let hCount = 0;
+  let wholeCount = 0;
+
+  for (let i = 0; i < PIGMENT_COUNT; i++) {
+    const v = counts[i];
+    if (v <= 1e-6) continue;
+    const q = Math.round(v * 4);
+    if (Math.abs(v * 4 - q) > 1e-4) return false;
+    vol += q * 0.25;
+    if (q % 2 === 1) {
+      hasQuarters = true;
+      qCount += 1;
+    }
+    if (Math.floor((q % 4) / 2) === 1) {
+      hasHalves = true;
+      hCount += 1;
+    }
+    wholeCount += Math.floor(q / 4);
+  }
+
+  if (vol <= VOLUME_EPSILON || vol > maxDabs + VOLUME_EPSILON) return false;
+  if (hasQuarters) {
+    if (qCount < MIN_TOSS_VOLUME - VOLUME_EPSILON || qCount > maxDabs) return false;
+    const afterToss1 = qCount * 0.5 + hCount;
+    if (afterToss1 < MIN_TOSS_VOLUME - VOLUME_EPSILON || afterToss1 > maxDabs + VOLUME_EPSILON) {
+      return false;
+    }
+    return afterToss1 * 0.5 + wholeCount <= maxDabs + VOLUME_EPSILON;
+  }
+  if (hasHalves) {
+    if (hCount < MIN_TOSS_VOLUME - VOLUME_EPSILON || hCount > maxDabs) return false;
+    return hCount * 0.5 + wholeCount <= maxDabs + VOLUME_EPSILON;
+  }
+  return wholeCount <= maxDabs;
+}
+
 /** Stage 1: Continuous K/S Simplex-NNLS -> Hamilton rounded seeds for k = 1..maxDabs. */
-function computeSimplexSeeds(targetColor: spectral.Color, maxDabs: number): Uint8Array[] {
+function computeSimplexSeeds(
+  targetColor: spectral.Color,
+  maxDabs: number,
+): { seeds: Uint8Array[]; rawVolumes: Float64Array } {
   const ksTarget = targetColor.KS;
   const rhs = new Float64Array(PIGMENT_COUNT);
   for (let i = 0; i < PIGMENT_COUNT; i++) {
@@ -256,7 +365,7 @@ function computeSimplexSeeds(targetColor: spectral.Color, maxDabs: number): Uint
   for (let n = 1; n <= maxDabs; n++) {
     seeds.push(hamiltonApportion(rawVolumes, n));
   }
-  return seeds;
+  return { seeds, rawVolumes };
 }
 
 /**
@@ -287,7 +396,7 @@ export function solveRecipe(
   const targetLab = xyzToLab(targetColor.XYZ);
 
   // Stage 1: Continuous K/S Simplex-NNLS seeds
-  const seeds = computeSimplexSeeds(targetColor, maxDabs);
+  const { seeds, rawVolumes } = computeSimplexSeeds(targetColor, maxDabs);
 
   // Stage 2: Forward Beam Search over k = 1..maxDabs
   // globalSeen caches deltaE by reduced canonical ratio; per-layer exactKeys
@@ -480,8 +589,94 @@ export function solveRecipe(
     return a.deltaE - b.deltaE;
   });
 
-  const winner = finalists[0] ?? pool[0];
-  const amounts = arrayToAmounts(winner.counts);
+  const intWinner = finalists[0] ?? pool[0];
+  let winnerCounts: ArrayLike<number> = intWinner.counts;
+  let winnerTotal = intWinner.total;
+  let winnerDistinct = intWinner.distinct;
+
+  // Stage 3b: Lightweight toss-half (0.5 / 0.25) fractional refinement when integer <=maxDabs leaves drift
+  if (intWinner.deltaE > 0.35) {
+    let bestFracCounts: Float64Array | null = null;
+    let bestFracDeltaE = intWinner.deltaE - 0.25;
+    let bestFracDistinct = intWinner.distinct;
+    let bestFracTotal = intWinner.total;
+
+    const tryFractional = (trial: Float64Array) => {
+      if (!isPlayableFractionalCounts(trial, maxDabs)) return;
+      const dist = countDistinct(trial);
+      if (dist > 4) return;
+      const dE = evaluateCountsFast(trial, targetLab);
+      const tot = sumCounts(trial);
+      if (
+        dE < bestFracDeltaE - 1e-4 ||
+        (Math.abs(dE - bestFracDeltaE) <= 0.12 && (dist < bestFracDistinct || (dist === bestFracDistinct && tot < bestFracTotal)))
+      ) {
+        bestFracCounts = new Float64Array(trial);
+        bestFracDeltaE = dE;
+        bestFracDistinct = dist;
+        bestFracTotal = tot;
+      }
+    };
+
+    const trial = new Float64Array(PIGMENT_COUNT);
+
+    // 1) Continuous NNLS ratios quantized to 0.5-dab and 0.25-dab grids
+    for (const scale of [2, 4]) {
+      const maxUnits = Math.min(scale === 2 ? 20 : 28, maxDabs * scale);
+      for (let units = scale + 1; units <= maxUnits; units++) {
+        const apportioned = hamiltonApportion(rawVolumes, units);
+        for (let i = 0; i < PIGMENT_COUNT; i++) {
+          trial[i] = apportioned[i] / scale;
+        }
+        tryFractional(trial);
+      }
+    }
+
+    // 2) Toss-half workflow around top integer winner: halve base (0.5x or 0.25x) + add dominant dabs
+    for (const halfScale of [0.5, 0.25]) {
+      for (let dom = 0; dom < PIGMENT_COUNT; dom++) {
+        for (let add = 1; add <= 4; add++) {
+          for (let j = 0; j < PIGMENT_COUNT; j++) {
+            trial[j] = intWinner.counts[j] * halfScale;
+          }
+          trial[dom] += add;
+          tryFractional(trial);
+        }
+      }
+    }
+
+    // 3) 2-pass fractional coordinate polish (+/-0.25, +/-0.5, +/-1) on best candidate
+    let polishBase = bestFracCounts ? new Float64Array(bestFracCounts) : Float64Array.from(intWinner.counts);
+    let polishDeltaE = bestFracCounts ? bestFracDeltaE : intWinner.deltaE;
+    const deltas = [-0.75, -0.5, -0.25, 0.25, 0.5, 1];
+    for (let pass = 0; pass < 3 && polishDeltaE > 0.5; pass++) {
+      let improved = false;
+      for (let i = 0; i < PIGMENT_COUNT; i++) {
+        for (const d of deltas) {
+          const nextVal = Math.round((polishBase[i] + d) * 4) / 4;
+          if (nextVal < 0) continue;
+          for (let j = 0; j < PIGMENT_COUNT; j++) trial[j] = polishBase[j];
+          trial[i] = nextVal;
+          const prevBest = bestFracDeltaE;
+          tryFractional(trial);
+          if (bestFracCounts && bestFracDeltaE < prevBest - 1e-4) {
+            polishBase = new Float64Array(bestFracCounts);
+            polishDeltaE = bestFracDeltaE;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) break;
+    }
+
+    if (bestFracCounts) {
+      winnerCounts = bestFracCounts;
+      winnerTotal = Math.round(bestFracTotal * 100) / 100;
+      winnerDistinct = bestFracDistinct;
+    }
+  }
+
+  const amounts = arrayToAmounts(winnerCounts);
 
   // Final verification through canonical spectral.mix(), matching player scoring parity:
   // when target is a hex string, score the quantized hex output so identical recipes always produce === score/deltaE.
@@ -496,9 +691,9 @@ export function solveRecipe(
 
   return {
     amounts,
-    counts: Array.from(winner.counts),
-    totalDabs: winner.total,
-    distinctPigments: winner.distinct,
+    counts: Array.from(winnerCounts),
+    totalDabs: winnerTotal,
+    distinctPigments: winnerDistinct,
     hex: canonicalHex,
     deltaE: verifiedDeltaE,
     score: scoreFromDeltaE(verifiedDeltaE),
@@ -536,6 +731,8 @@ export interface GeneratedTarget {
   readonly distinctPigments: number;
   readonly oklch: OKLChTuple;
   readonly color: spectral.Color;
+  readonly isFractional?: boolean;
+  readonly tossCount?: number;
 }
 
 function isHueInRange(hue: number, range: readonly [number, number]): boolean {
@@ -549,6 +746,9 @@ function isHueInRange(hue: number, range: readonly [number, number]): boolean {
 /**
  * Generates a reachable target color guaranteed to be mixable in <= maxDabs
  * using 2..4 distinct pigments, avoiding near-black/near-white extremes.
+ * ~38% of generated targets use realistic 1-toss or 2-toss fractional studio recipes
+ * (producing nuanced pastels, dusty tones, muted greens, warm studio greys, and delicate tints),
+ * while ~62% use clean integer recipes.
  */
 export function generateTargetColor(options: TargetGenerationOptions = {}): GeneratedTarget {
   const rng = options.seed !== undefined ? createRng(options.seed) : Math.random;
@@ -561,9 +761,122 @@ export function generateTargetColor(options: TargetGenerationOptions = {}): Gene
 
   // Chromatic pigment indices (exclude pure white=0 and black=1 from being the only pigments)
   const chromaticIndices = [2, 3, 4, 5, 6, 7, 8];
+  // Strong-tinting / modifier pigments where ½ Toss Half creates nuanced studio ratios
+  const strongBaseIndices = [1, 4, 5, 6, 7, 8, 2, 3];
+  // Dominant body pigments adapted to the requested lightness band
+  const lightBodyIndices = [0, 0, 0, 2, 3];
+  const midBodyIndices = [0, 2, 3, 4, 5, 6, 7, 8];
+  const darkBodyIndices = [8, 6, 7, 5, 4, 3, 1];
+  const dominantBodyIndices =
+    minL >= 0.65 ? lightBodyIndices : maxL <= 0.58 ? darkBodyIndices : midBodyIndices;
+
+  const wantFractional = rng() < 0.38;
   let fallback: GeneratedTarget | null = null;
 
-  for (let attempt = 0; attempt < 80; attempt++) {
+  for (let attempt = 0; attempt < 96; attempt++) {
+    if (wantFractional) {
+      const tossCount = rng() < 0.65 ? 1 : 2;
+      const scale = tossCount === 1 ? 0.5 : 0.25;
+      const baseDabs = tossCount === 1 ? 1 + Math.floor(rng() * 3) : 1 + Math.floor(rng() * 2);
+      const baseVol = baseDabs * scale;
+      const maxAdded = Math.min(5, Math.floor(maxDabs - baseVol));
+      if (maxAdded < 1) continue;
+
+      const addedDabs = 1 + Math.floor(rng() * maxAdded);
+      const counts = new Float64Array(PIGMENT_COUNT);
+
+      // Base mix before tossHalf (1-2 distinct pigments)
+      const basePigmentCount = baseDabs === 1 ? 1 : rng() < 0.55 ? 2 : 1;
+      const baseChosen: number[] = [];
+      while (baseChosen.length < basePigmentCount) {
+        const idx = strongBaseIndices[Math.floor(rng() * strongBaseIndices.length)];
+        if (!baseChosen.includes(idx)) baseChosen.push(idx);
+      }
+      for (const idx of baseChosen) counts[idx] += scale;
+      for (let r = basePigmentCount; r < baseDabs; r++) {
+        const idx = baseChosen[Math.floor(rng() * baseChosen.length)];
+        counts[idx] += scale;
+      }
+
+      // Dominant dabs added after tossHalf
+      const targetDistinct = minPigments + Math.floor(rng() * (maxPigments - minPigments + 1));
+      const allChosen = new Set<number>(baseChosen);
+      const addedPool: number[] = [];
+
+      // Ensure at least one dominant body pigment (often White or earth/chromatic)
+      const firstAdded =
+        rng() < 0.55
+          ? dominantBodyIndices[Math.floor(rng() * dominantBodyIndices.length)]
+          : Math.floor(rng() * PIGMENT_COUNT);
+      allChosen.add(firstAdded);
+      addedPool.push(firstAdded);
+
+      // Ensure at least one chromatic pigment exists across the recipe
+      const hasChromatic = () => Array.from(allChosen).some((i) => i >= 2);
+      if (!hasChromatic()) {
+        const chrom = chromaticIndices[Math.floor(rng() * chromaticIndices.length)];
+        allChosen.add(chrom);
+        addedPool.push(chrom);
+      }
+
+      while (allChosen.size < targetDistinct && addedPool.length < addedDabs) {
+        const idx = Math.floor(rng() * PIGMENT_COUNT);
+        if (!allChosen.has(idx)) {
+          allChosen.add(idx);
+          addedPool.push(idx);
+        }
+      }
+
+      if (allChosen.size < minPigments || allChosen.size > maxPigments) continue;
+
+      let remainingAdded = addedDabs;
+      for (const idx of addedPool) {
+        if (remainingAdded <= 0) break;
+        counts[idx] += 1;
+        remainingAdded--;
+      }
+      while (remainingAdded > 0) {
+        const idx = addedPool[Math.floor(rng() * addedPool.length)];
+        counts[idx] += 1;
+        remainingAdded--;
+      }
+
+      // Verify at least one pigment remains genuinely fractional (not accidentally integer)
+      let hasFractionalPigment = false;
+      for (let i = 0; i < PIGMENT_COUNT; i++) {
+        if (counts[i] > 0 && Math.abs(counts[i] - Math.round(counts[i])) > 1e-3) {
+          hasFractionalPigment = true;
+          break;
+        }
+      }
+      if (!hasFractionalPigment) continue;
+
+      const totalVol = Math.round(sumCounts(counts) * 100) / 100;
+      const distinct = countDistinct(counts);
+      if (distinct < minPigments || totalVol > maxDabs + 1e-6) continue;
+
+      const recipe = arrayToAmounts(counts);
+      const color = mixPigments(recipe)!;
+      const oklch = colorToOKLCh(color);
+      const result: GeneratedTarget = {
+        hex: color.toString({ format: 'hex', method: 'map' }),
+        recipe,
+        totalDabs: totalVol,
+        distinctPigments: distinct,
+        oklch,
+        color,
+        isFractional: true,
+        tossCount,
+      };
+
+      fallback = result;
+      if (oklch[0] < minL || oklch[0] > maxL) continue;
+      if (options.targetHueRange) {
+        if (oklch[1] < 0.035 || !isHueInRange(oklch[2], options.targetHueRange)) continue;
+      }
+      return result;
+    }
+
     const numPigments = minPigments + Math.floor(rng() * (maxPigments - minPigments + 1));
     const totalDabs = Math.max(numPigments, minDabs + Math.floor(rng() * (maxDabs - minDabs + 1)));
 
@@ -595,6 +908,8 @@ export function generateTargetColor(options: TargetGenerationOptions = {}): Gene
       distinctPigments: countDistinct(reduced),
       oklch,
       color,
+      isFractional: false,
+      tossCount: 0,
     };
 
     fallback = result;

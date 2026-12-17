@@ -190,7 +190,7 @@ export function parseChallengeFromSearch(search: string): ActiveTarget | null {
   const parsedDabs = rawDabs !== null && rawDabs !== '' ? Number(rawDabs) : NaN;
   const challengerDabs =
     Number.isFinite(parsedDabs) && parsedDabs > 0 && parsedDabs <= 100
-      ? Math.round(parsedDabs * 10) / 10
+      ? Math.round(parsedDabs * 100) / 100
       : null;
 
   const colorName = getNearestColorName(hex).name;
@@ -223,7 +223,7 @@ export function buildChallengeUrl(
     url.searchParams.set('s', (Math.round(params.score * 10) / 10).toFixed(1));
   }
   if (params.dabs !== undefined && Number.isFinite(params.dabs)) {
-    url.searchParams.set('d', String(Math.round(params.dabs * 10) / 10));
+    url.searchParams.set('d', String(Math.round(params.dabs * 100) / 100));
   }
   return url.toString();
 }
@@ -320,7 +320,7 @@ export function recordRoundResult(
     colorName: result.target.colorName,
     score: roundedScore,
     deltaE: roundedDeltaE,
-    dabsUsed: Math.round(result.dabsUsed * 10) / 10,
+    dabsUsed: Math.round(result.dabsUsed * 100) / 100,
   };
 
   const nextDaily = { ...state.dailyCompleted };
