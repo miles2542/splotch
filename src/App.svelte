@@ -13,6 +13,7 @@
     mixPigmentsToHex,
     PIGMENT_BY_ID,
     solveRecipe,
+    STUDIO_VIBE_BY_ID,
     tossHalf,
     totalVolume,
     undo,
@@ -20,11 +21,13 @@
     type PigmentDef,
     type PigmentMix,
     type SolverResult,
+    type StudioVibe,
   } from './engine/color';
   import { SlabEngine, type SwirlReplayFrame } from './engine/slab';
   import { audioBridge, mountAudioEngine } from './lib/audioBridge';
   import {
     computeClosenessArc,
+    createCustomTarget,
     createEndlessTarget,
     getDailyNumber,
     getDailyTarget,
@@ -46,6 +49,7 @@
     type SlabPlopEvent,
     type SlabTubeSqueezeEvent,
   } from './components/MixingSlab.svelte';
+  import PaletteStudioSheet from './components/PaletteStudioSheet.svelte';
   import PigmentTray from './components/PigmentTray.svelte';
   import RoundBreakdownSheet from './components/RoundBreakdownSheet.svelte';
   import StudioToast, { type ToastItem } from './components/StudioToast.svelte';
@@ -71,6 +75,7 @@
 
   let showBreakdown = $state(false);
   let showSwatchbook = $state(false);
+  let showPaletteStudio = $state(false);
   let isFinishing = $state(false);
   let isReplayingOptimal = $state(false);
   let replayKnifePose = $state<SwirlReplayFrame | null>(null);
@@ -242,12 +247,30 @@
     isBlended = false;
   }
 
-  function handleSelectMode(mode: Exclude<GameMode, 'challenge'>) {
+  function handleSelectMode(mode: Exclude<GameMode, 'challenge' | 'custom'>) {
     if (mode === 'daily') {
       resetRound(getDailyTarget(todayKey));
     } else {
-      resetRound(createEndlessTarget());
+      resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe));
     }
+  }
+
+  function handleSelectVibe(vibe: StudioVibe) {
+    updateSettings({ endlessVibe: vibe });
+    resetRound(createEndlessTarget(undefined, vibe));
+    const vibeDef = STUDIO_VIBE_BY_ID[vibe];
+    showToast(`Switched to ${vibeDef.label}`, { durationMs: 2000 });
+  }
+
+  function handleSelectCustomColor(hex: string, source: 'picker' | 'photo') {
+    const customTarget = createCustomTarget(hex, source);
+    resetRound(customTarget);
+    showToast(
+      source === 'photo'
+        ? `Sampled ${customTarget.colorName}`
+        : `Mixing ${customTarget.colorName}`,
+      { durationMs: 2000 },
+    );
   }
 
   function prefersReducedMotion(): boolean {
@@ -566,6 +589,7 @@
     {target}
     {dailyNumber}
     {dailyDoneToday}
+    endlessVibe={persisted.settings.endlessVibe}
     theme={persisted.settings.theme}
     darkMat={persisted.settings.darkMat}
     handedness={persisted.settings.handedness}
@@ -574,6 +598,7 @@
     vibrationEnabled={persisted.settings.vibrationEnabled}
     {swatchCount}
     onSelectMode={handleSelectMode}
+    onOpenPaletteStudio={() => (showPaletteStudio = true)}
     onOpenSwatchbook={() => (showSwatchbook = true)}
     onToggleTheme={handleToggleTheme}
     onToggleDarkMat={handleToggleDarkMat}
@@ -644,7 +669,7 @@
     playerName={persisted.settings.playerName}
     returnFocusTo={breakdownOpenerEl}
     onWatchOptimal={handleWatchOptimal}
-    onPlayNext={() => resetRound(createEndlessTarget())}
+    onPlayNext={() => resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe))}
     onRemix={() => resetRound(target)}
     onClose={() => (showBreakdown = false)}
     onNotify={(msg) => showToast(msg, { durationMs: 1800 })}
@@ -655,5 +680,16 @@
   <SwatchbookModal
     {persisted}
     onClose={() => (showSwatchbook = false)}
+  />
+{/if}
+
+{#if showPaletteStudio}
+  <PaletteStudioSheet
+    activeVibe={persisted.settings.endlessVibe}
+    activeMode={target.mode}
+    initialHex={target.hex}
+    onSelectVibe={handleSelectVibe}
+    onSelectCustomColor={handleSelectCustomColor}
+    onClose={() => (showPaletteStudio = false)}
   />
 {/if}

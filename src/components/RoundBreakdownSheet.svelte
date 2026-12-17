@@ -3,6 +3,7 @@
   import {
     formatDabCount,
     PIGMENT_BY_ID,
+    STUDIO_VIBE_BY_ID,
     type CoachingAxis,
     type CoachingResult,
     type PigmentAmounts,
@@ -121,7 +122,11 @@
       ? `Daily #${target.dailyNumber}`
       : target.mode === 'challenge'
         ? 'Challenge'
-        : 'Endless',
+        : target.mode === 'custom'
+          ? 'Custom Mix'
+          : target.vibe && target.vibe !== 'all'
+            ? STUDIO_VIBE_BY_ID[target.vibe].label
+            : 'Endless',
   );
 
   const shareUrl = $derived(

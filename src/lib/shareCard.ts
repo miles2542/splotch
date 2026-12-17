@@ -107,7 +107,9 @@ export function buildSpoilerFreeShareText(input: ShareCardInput): string {
       ? `Splotch Daily #${input.target.dailyNumber} · ${input.target.colorName}`
       : input.target.mode === 'challenge'
         ? `Splotch Challenge · ${input.target.colorName}`
-        : `Splotch · ${input.target.colorName}`;
+        : input.target.mode === 'custom'
+          ? `Splotch Custom · ${input.target.colorName}`
+          : `Splotch · ${input.target.colorName}`;
 
   const arcSteps =
     input.closenessArc.length > 0
@@ -354,7 +356,9 @@ export async function renderShareCardPng(
         ? `Daily #${input.target.dailyNumber}`
         : input.target.mode === 'challenge'
           ? 'Friend Challenge'
-          : 'Endless Studio';
+          : input.target.mode === 'custom'
+            ? 'Custom Mix'
+            : 'Endless Studio';
     const dateTag = formatDateTag(input.target.dateKey);
 
     ctx.textAlign = 'right';

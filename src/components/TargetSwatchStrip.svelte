@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { formatDabCount, MAX_CLASSIC_VOLUME } from '../engine/color';
+  import { formatDabCount, MAX_CLASSIC_VOLUME, STUDIO_VIBE_BY_ID } from '../engine/color';
   import { audioBridge } from '../lib/audioBridge';
   import { inspectTargetColor } from '../lib/colorInspector';
   import type { ActiveTarget } from '../lib/gameState';
@@ -60,6 +60,14 @@
   });
 
   const formattedVolume = $derived(formatDabCount(volume));
+
+  const contextBadgeLabel = $derived.by(() => {
+    if (target.mode === 'custom') return 'Custom Mix';
+    if (target.mode === 'endless' && target.vibe && target.vibe !== 'all') {
+      return STUDIO_VIBE_BY_ID[target.vibe]?.label ?? null;
+    }
+    return null;
+  });
 
   const inspection = $derived(inspectTargetColor(target.hex));
 
@@ -214,6 +222,13 @@
           vs. {target.challenge.challengerName}{target.challenge.challengerScore !== null
             ? ` · ${target.challenge.challengerScore.toFixed(1)}%`
             : ''}
+        </span>
+      {:else if contextBadgeLabel}
+        <span
+          class="truncate rounded-full border px-1.5 py-0.5 font-meta text-[10px] font-bold leading-none"
+          style="background-color: color-mix(in srgb, var(--island-ink) 10%, transparent); border-color: var(--island-hairline); color: var(--island-ink);"
+        >
+          {contextBadgeLabel}
         </span>
       {/if}
     </div>

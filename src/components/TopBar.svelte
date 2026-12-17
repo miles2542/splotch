@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { STUDIO_VIBE_BY_ID, type StudioVibe } from '../engine/color';
   import type { ActiveTarget, DarkMatMode, GameMode, Handedness, ThemeMode } from '../lib/gameState';
   import { audioBridge } from '../lib/audioBridge';
 
@@ -6,6 +7,7 @@
     target: ActiveTarget;
     dailyNumber: number;
     dailyDoneToday: boolean;
+    endlessVibe: StudioVibe;
     theme: ThemeMode;
     darkMat: DarkMatMode;
     handedness: Handedness;
@@ -13,7 +15,8 @@
     volume: number;
     vibrationEnabled: boolean;
     swatchCount: number;
-    onSelectMode: (mode: Exclude<GameMode, 'challenge'>) => void;
+    onSelectMode: (mode: Exclude<GameMode, 'challenge' | 'custom'>) => void;
+    onOpenPaletteStudio: () => void;
     onOpenSwatchbook: () => void;
     onToggleTheme: (theme: ThemeMode) => void;
     onToggleDarkMat: (mat: DarkMatMode) => void;
@@ -28,6 +31,7 @@
     target,
     dailyNumber,
     dailyDoneToday,
+    endlessVibe,
     theme,
     darkMat,
     handedness,
@@ -36,6 +40,7 @@
     vibrationEnabled,
     swatchCount,
     onSelectMode,
+    onOpenPaletteStudio,
     onOpenSwatchbook,
     onToggleTheme,
     onToggleDarkMat,
@@ -59,7 +64,14 @@
       ? `Daily #${target.dailyNumber ?? dailyNumber}`
       : target.mode === 'challenge'
         ? 'Challenge'
-        : 'Endless',
+        : target.mode === 'custom'
+          ? 'Custom'
+          : 'Endless',
+  );
+
+  const activeVibeLabel = $derived(STUDIO_VIBE_BY_ID[endlessVibe]?.label ?? 'All Studio');
+  const hasActiveStudioFilter = $derived(
+    target.mode === 'custom' || (target.mode === 'endless' && endlessVibe !== 'all'),
   );
 
   function closeAll(restoreFocus = false) {
@@ -73,7 +85,7 @@
     }
   }
 
-  function handleSelectMode(mode: Exclude<GameMode, 'challenge'>) {
+  function handleSelectMode(mode: Exclude<GameMode, 'challenge' | 'custom'>) {
     audioBridge.onButtonTap();
     modeMenuOpen = false;
     onSelectMode(mode);
@@ -182,14 +194,70 @@
         style:background-color={target.mode === 'endless' ? 'var(--studio-surface-muted)' : 'transparent'}
         onclick={() => handleSelectMode('endless')}
       >
-        <span>Endless Studio</span>
+        <span class="min-w-0">
+          <span class="block leading-tight">Endless Studio</span>
+          {#if endlessVibe !== 'all'}
+            <span class="block truncate font-meta text-[10.5px] font-semibold opacity-60">
+              {activeVibeLabel}
+            </span>
+          {/if}
+        </span>
         <span class="text-[11px] font-semibold opacity-60">∞</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        class="press-pill menu-item-hover mt-1 flex min-h-[44px] w-full items-center justify-between rounded-[12px] px-3 py-2 text-left font-display text-[14px] font-extrabold"
+        style:background-color={target.mode === 'custom' ? 'var(--studio-surface-muted)' : 'transparent'}
+        onclick={() => {
+          audioBridge.onButtonTap();
+          modeMenuOpen = false;
+          onOpenPaletteStudio();
+        }}
+      >
+        <span>Vibes &amp; Custom</span>
+        <span class="text-[11px] font-semibold opacity-60">✦</span>
       </button>
     </div>
   </div>
 
-  <!-- Right: Swatchbook + Studio Menu -->
-  <div class="relative z-10 flex items-center gap-2">
+  <!-- Right: Vibes/Custom + Swatchbook + Studio Menu -->
+  <div class="relative z-10 flex shrink-0 items-center gap-1.5 sm:gap-2">
+    <button
+      type="button"
+      class="tactile-btn hit-target-44 relative h-10 rounded-full px-2.5 text-[13px] tracking-[-0.01em] sm:px-3"
+      aria-label="Open Color Studio: Vibes, Custom Color, and Photo Eyedropper"
+      title="Vibes & Custom Color"
+      onclick={() => {
+        audioBridge.onButtonTap();
+        closeAll(false);
+        onOpenPaletteStudio();
+      }}
+    >
+      <svg
+        class="h-[16px] w-[16px] shrink-0"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="m2 22 1-1h3l9-9" />
+        <path d="M3 21v-3l9-9" />
+        <path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" />
+      </svg>
+      <span class="whitespace-nowrap">Vibes</span>
+      {#if hasActiveStudioFilter}
+        <span
+          aria-hidden="true"
+          class="h-1.5 w-1.5 shrink-0 rounded-full"
+          style="background-color: var(--cta-bg);"
+        ></span>
+      {/if}
+    </button>
+
     <button
       type="button"
       class="tactile-btn hit-target-44 relative h-10 w-10 rounded-full p-0"
