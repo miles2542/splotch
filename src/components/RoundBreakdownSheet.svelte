@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import {
     PIGMENT_BY_ID,
     type CoachingResult,
@@ -33,6 +33,7 @@
     onPlayNext: () => void;
     onRemix: () => void;
     onClose: () => void;
+    onNotify?: (message: string) => void;
   }
 
   let {
@@ -49,6 +50,7 @@
     onPlayNext,
     onRemix,
     onClose,
+    onNotify,
   }: Props = $props();
 
   let displayScore = $state(0);
@@ -57,6 +59,34 @@
   let renderedCard = $state<RenderedShareCard | null>(null);
   let showCardModal = $state(false);
   let cardLoading = $state(true);
+
+  let isOpen = $state(false);
+  let isClosing = $state(false);
+  let isDragging = $state(false);
+
+  let sheetEl: HTMLDivElement | undefined = $state();
+  let backdropEl: HTMLDivElement | undefined = $state();
+  let scrollEl: HTMLDivElement | undefined = $state();
+
+  let previousActiveEl: HTMLElement | null = null;
+  let closeTimer: ReturnType<typeof setTimeout> | null = null;
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  let challengeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Vaul-grade drag state (direct DOM transform mutation, never CSS variables)
+  let dragPointerId: number | null = null;
+  let pointerStartY = 0;
+  let dragStartY = 0;
+  let dragStartTime = 0;
+  let lastY = 0;
+  let lastTime = 0;
+  let currentDy = 0;
+  let startedOnHandle = false;
+  let lastScrollTop = 0;
+  let scrollHitTopMs = 0;
+
+  const SCROLL_TOP_LOCKOUT_MS = 100;
+  const VELOCITY_DISMISS_THRESHOLD = 0.11;
 
   const playerBeads = $derived(countActivePigmentBeads(mixAmounts));
   const optimalBeads = $derived(countActivePigmentBeads(optimal.amounts));
@@ -100,23 +130,68 @@
     return 'Hue';
   }
 
+  function prefersReducedMotion(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  }
+
+  function cancelPendingClose() {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    isClosing = false;
+  }
+
+  function requestClose() {
+    if (isClosing) return;
+    isClosing = true;
+    isOpen = false;
+    isDragging = false;
+    dragPointerId = null;
+    if (sheetEl) sheetEl.style.transform = '';
+    if (backdropEl) backdropEl.style.opacity = '';
+
+    const exitMs = prefersReducedMotion() ? 170 : 220;
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
+      previousActiveEl?.focus?.();
+      onClose();
+    }, exitMs);
+  }
+
   onMount(() => {
-    const startMs = performance.now();
-    const durationMs = 620;
+    if (typeof document !== 'undefined') {
+      previousActiveEl = document.activeElement as HTMLElement | null;
+    }
+
+    requestAnimationFrame(() => {
+      isOpen = true;
+    });
+
     const goal = coaching.score;
     let rafId: number | null = null;
 
-    const tick = (now: number) => {
-      const t = Math.min(1, (now - startMs) / durationMs);
-      const eased = 1 - Math.pow(1 - t, 3);
-      displayScore = goal * eased;
-      if (t < 1) {
-        rafId = requestAnimationFrame(tick);
-      } else {
-        displayScore = goal;
-      }
-    };
-    rafId = requestAnimationFrame(tick);
+    if (prefersReducedMotion()) {
+      displayScore = goal;
+    } else {
+      const startMs = performance.now();
+      const durationMs = 540;
+      const tick = (now: number) => {
+        const t = Math.min(1, (now - startMs) / durationMs);
+        const eased = 1 - Math.pow(1 - t, 3);
+        displayScore = goal * eased;
+        if (t < 1) {
+          rafId = requestAnimationFrame(tick);
+        } else {
+          displayScore = goal;
+        }
+      };
+      rafId = requestAnimationFrame(tick);
+    }
 
     void renderShareCardPng(shareInput).then((card) => {
       renderedCard = card;
@@ -127,6 +202,140 @@
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
   });
+
+  onDestroy(() => {
+    if (closeTimer) clearTimeout(closeTimer);
+    if (copyTimer) clearTimeout(copyTimer);
+    if (challengeTimer) clearTimeout(challengeTimer);
+  });
+
+  function handleWindowKeyDown(ev: KeyboardEvent) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (showCardModal) {
+        showCardModal = false;
+      } else {
+        requestClose();
+      }
+    }
+  }
+
+  function handleBodyScroll() {
+    if (!scrollEl) return;
+    const st = scrollEl.scrollTop;
+    if (lastScrollTop > 0 && st <= 0) {
+      scrollHitTopMs = performance.now();
+    }
+    lastScrollTop = st;
+  }
+
+  function handleSheetPointerDown(ev: PointerEvent) {
+    if (showCardModal) return;
+    // Multi-touch guard: ignore secondary touches while a pointer is tracked
+    if (dragPointerId !== null) return;
+    // Do not hijack taps on interactive buttons/links
+    const targetEl = ev.target as HTMLElement | null;
+    if (targetEl?.closest('button, a, input, textarea, select')) return;
+
+    const onHandle = Boolean(targetEl?.closest('[data-sheet-handle]'));
+    if (!onHandle && scrollEl) {
+      if (scrollEl.scrollTop > 0) return;
+      if (performance.now() - scrollHitTopMs < SCROLL_TOP_LOCKOUT_MS) return;
+    }
+
+    // Instant catch if user grabs the sheet mid-open or mid-close
+    cancelPendingClose();
+    isOpen = true;
+
+    dragPointerId = ev.pointerId;
+    startedOnHandle = onHandle;
+    pointerStartY = ev.clientY;
+    dragStartY = ev.clientY;
+    dragStartTime = performance.now();
+    lastY = ev.clientY;
+    lastTime = dragStartTime;
+    currentDy = 0;
+
+    if (onHandle) {
+      isDragging = true;
+      sheetEl?.setPointerCapture?.(ev.pointerId);
+    }
+  }
+
+  function handleSheetPointerMove(ev: PointerEvent) {
+    if (dragPointerId !== ev.pointerId || !sheetEl) return;
+
+    const rawDelta = ev.clientY - pointerStartY;
+
+    if (!isDragging) {
+      // Wait for intentional downward drag when starting inside scrollable content
+      if (!startedOnHandle) {
+        if (scrollEl && scrollEl.scrollTop > 0) {
+          dragPointerId = null;
+          return;
+        }
+        if (performance.now() - scrollHitTopMs < SCROLL_TOP_LOCKOUT_MS) {
+          dragPointerId = null;
+          return;
+        }
+        if (rawDelta < 7) {
+          if (rawDelta < -6) dragPointerId = null;
+          return;
+        }
+      }
+      isDragging = true;
+      dragStartY = ev.clientY;
+      dragStartTime = performance.now();
+      lastY = ev.clientY;
+      lastTime = dragStartTime;
+      sheetEl.setPointerCapture?.(ev.pointerId);
+    }
+
+    const dy = ev.clientY - dragStartY;
+    currentDy = dy;
+    lastY = ev.clientY;
+    lastTime = performance.now();
+
+    // Rubber-band damping on upward over-drag, 1:1 tracking downward
+    const visualY = dy < 0 ? -Math.sqrt(Math.abs(dy)) * 3.5 : dy;
+    sheetEl.style.transform = `translateY(${visualY.toFixed(1)}px)`;
+
+    if (backdropEl && dy > 0) {
+      const h = Math.max(240, sheetEl.getBoundingClientRect().height);
+      const progress = Math.min(1, dy / (h * 0.85));
+      backdropEl.style.opacity = String(Math.max(0.12, 1 - progress * 0.85));
+    }
+  }
+
+  function handleSheetPointerEnd(ev: PointerEvent) {
+    if (dragPointerId !== ev.pointerId) return;
+    const wasDragging = isDragging;
+    dragPointerId = null;
+    startedOnHandle = false;
+
+    if (!wasDragging) return;
+
+    const now = performance.now();
+    const totalDt = Math.max(1, now - dragStartTime);
+    const overallVelocity = currentDy / totalDt;
+    const recentDt = Math.max(1, now - lastTime);
+    const recentVelocity = (ev.clientY - lastY) / recentDt;
+    const velocity = Math.max(overallVelocity, recentVelocity);
+
+    const sheetHeight = sheetEl?.getBoundingClientRect().height ?? 480;
+    const dismissThreshold = Math.min(140, sheetHeight * 0.28);
+
+    isDragging = false;
+
+    if (currentDy >= dismissThreshold || (currentDy > 18 && velocity > VELOCITY_DISMISS_THRESHOLD)) {
+      requestClose();
+    } else {
+      // Snap cleanly back to resting 0px
+      if (sheetEl) sheetEl.style.transform = '';
+      if (backdropEl) backdropEl.style.opacity = '';
+    }
+  }
 
   async function copyTextSafe(text: string): Promise<boolean> {
     try {
@@ -157,7 +366,9 @@
     const text = buildSpoilerFreeShareText(shareInput);
     const ok = await copyTextSafe(text);
     copyFeedback = ok ? 'Copied!' : 'Copy failed';
-    setTimeout(() => {
+    if (ok) onNotify?.('Copied!');
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
       copyFeedback = null;
     }, 1800);
   }
@@ -206,72 +417,110 @@
     }
     const ok = await copyTextSafe(msg);
     challengeFeedback = ok ? 'Link copied!' : 'Copy failed';
-    setTimeout(() => {
+    if (ok) onNotify?.('Copied!');
+    if (challengeTimer) clearTimeout(challengeTimer);
+    challengeTimer = setTimeout(() => {
       challengeFeedback = null;
     }, 1800);
   }
 </script>
 
-<div
-  class="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2.5 backdrop-blur-[2px] sm:items-center sm:p-4"
-  role="dialog"
-  aria-modal="true"
-  aria-label="Round Breakdown"
->
+<svelte:window onkeydown={handleWindowKeyDown} />
+
+<div class="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+  <!-- Backdrop -->
   <div
-    class="tactile-card animate-sheet-up flex max-h-[92dvh] w-full max-w-[430px] flex-col overflow-hidden rounded-[26px]"
+    bind:this={backdropEl}
+    data-open={isOpen ? 'true' : 'false'}
+    class="studio-backdrop fixed inset-0 bg-black/42 backdrop-blur-[2px]"
+    aria-hidden="true"
+    onclick={requestClose}
+  ></div>
+
+  <!-- Vaul-inspired Sheet -->
+  <div
+    bind:this={sheetEl}
+    role="dialog"
+    aria-modal="true"
+    aria-label="Round Breakdown"
+    tabindex="-1"
+    data-open={isOpen ? 'true' : 'false'}
+    data-closing={isClosing ? 'true' : 'false'}
+    data-dragging={isDragging ? 'true' : 'false'}
+    class="tactile-sheet studio-sheet relative z-10 flex max-h-[92dvh] w-full max-w-[436px] flex-col overflow-hidden rounded-t-[26px] sm:rounded-[26px]"
+    onpointerdown={handleSheetPointerDown}
+    onpointermove={handleSheetPointerMove}
+    onpointerup={handleSheetPointerEnd}
+    onpointercancel={handleSheetPointerEnd}
+    onlostpointercapture={handleSheetPointerEnd}
   >
-    <div class="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-3">
-      <div class="flex items-start justify-between gap-2">
-        <div>
-          <div class="font-meta text-[11px] font-bold uppercase tracking-[0.11em] opacity-60">
+    <!-- Tactile Drag Handle (>=44px vertical touch zone) -->
+    <div
+      data-sheet-handle
+      class="flex h-7 shrink-0 cursor-grab items-center justify-center pt-1.5 active:cursor-grabbing"
+      style="touch-action: none;"
+    >
+      <span
+        class="hit-target-44 block h-1 w-10 rounded-full opacity-30"
+        style="background-color: var(--studio-ink);"
+      ></span>
+    </div>
+
+    <div
+      bind:this={scrollEl}
+      onscroll={handleBodyScroll}
+      class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-3"
+    >
+      <div class="flex items-start justify-between gap-2" data-sheet-handle>
+        <div class="min-w-0">
+          <div class="font-meta text-[10.5px] font-bold uppercase tracking-[0.07em] opacity-60 tabular-nums">
             {target.mode === 'daily' && target.dailyNumber
               ? `Daily #${target.dailyNumber}`
               : target.mode === 'challenge'
                 ? 'Friend Challenge'
                 : 'Endless Studio'}
           </div>
-          <h2 class="font-display text-[22px] font-black leading-tight">
+          <h2 class="truncate font-display text-[22px] font-black leading-tight tracking-[-0.015em]">
             {target.colorName}
           </h2>
         </div>
 
         <button
           type="button"
-          class="tactile-btn h-8 w-8 rounded-full p-0 text-sm"
+          class="tactile-btn hit-target-44 h-8 w-8 shrink-0 rounded-full p-0 text-sm"
           aria-label="Close breakdown"
           onclick={() => {
             audioBridge.onButtonTap();
-            onClose();
+            requestClose();
           }}
         >
-          ✕
+          <span class="translate-y-[-0.5px]">✕</span>
         </button>
       </div>
 
-      <!-- Touching-Edge Split Swatch Reveal (ZERO divider line, neutral mat surround) -->
+      <!-- Touching-Edge Split Swatch Reveal (ZERO divider line, neutral mat surround, concentric radii) -->
       <div
-        class="mt-3 rounded-2xl p-2.5"
-        style="background-color: var(--island-mat); border: 1.5px solid var(--studio-border);"
+        class="mt-3 rounded-[18px] p-2"
+        style="background-color: var(--island-mat); border: 1px solid var(--studio-hairline);"
       >
         <div
-          class="relative grid h-[120px] w-full grid-cols-2 overflow-hidden rounded-xl border-2"
+          class="relative grid h-[118px] w-full grid-cols-2 overflow-hidden rounded-[10px] border"
           style="border-color: var(--studio-border);"
         >
           <div class="relative h-full w-full" style="background-color: {target.hex};">
             <span
-              class="absolute left-2 top-2 rounded-full border px-2 py-0.5 font-meta text-[10px] font-bold tracking-wider"
-              style="background-color: rgba(250,248,245,0.88); color: #2A2724; border-color: #3A3530;"
+              class="absolute left-2 top-2 rounded-full border px-2 py-0.5 font-meta text-[10px] font-bold uppercase tracking-[0.06em]"
+              style="background-color: rgba(250,248,245,0.88); color: #2A2724; border-color: rgba(58,53,48,0.28);"
             >
-              TARGET
+              Target
             </span>
           </div>
           <div class="relative h-full w-full" style="background-color: {mixHex};">
             <span
-              class="absolute right-2 top-2 rounded-full border px-2 py-0.5 font-meta text-[10px] font-bold tracking-wider"
-              style="background-color: rgba(250,248,245,0.88); color: #2A2724; border-color: #3A3530;"
+              class="absolute right-2 top-2 rounded-full border px-2 py-0.5 font-meta text-[10px] font-bold uppercase tracking-[0.06em]"
+              style="background-color: rgba(250,248,245,0.88); color: #2A2724; border-color: rgba(58,53,48,0.28);"
             >
-              YOURS
+              Yours
             </span>
           </div>
         </div>
@@ -281,7 +530,7 @@
       <div class="mt-3.5 flex items-center justify-between gap-3">
         <div>
           <div class="flex items-baseline gap-2">
-            <span class="font-display text-[38px] font-black leading-none tabular-nums">
+            <span class="min-w-[108px] font-display text-[38px] font-black leading-none tabular-nums">
               {displayScore.toFixed(1)}%
             </span>
             <span class="font-meta text-xs font-bold opacity-65 tabular-nums">
@@ -296,7 +545,7 @@
         </div>
 
         <div
-          class="animate-stamp-pop rounded-xl border-2 px-3 py-1.5 font-display text-sm font-black uppercase tracking-wide"
+          class="animate-stamp-pop rounded-[12px] border-[1.5px] px-3 py-1.5 font-display text-sm font-black uppercase tracking-[0.05em]"
           style="background-color: var(--studio-surface-muted); border-color: var(--studio-border);"
         >
           {coaching.tier}
@@ -305,7 +554,7 @@
 
       {#if target.challenge && challengeDelta !== null}
         <div
-          class="mt-2.5 rounded-xl border px-3 py-2 text-xs font-semibold"
+          class="mt-2.5 rounded-[12px] border px-3 py-2 text-xs font-semibold tabular-nums"
           style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline);"
         >
           {#if challengeDelta > 0}
@@ -322,10 +571,10 @@
 
       <!-- OKLCH Artist Coaching -->
       <div
-        class="mt-3 rounded-2xl p-3"
+        class="mt-3 rounded-[16px] p-3"
         style="background-color: var(--studio-surface-muted);"
       >
-        <div class="mb-1.5 font-display text-xs font-extrabold uppercase tracking-wider opacity-65">
+        <div class="mb-1.5 font-display text-[11px] font-extrabold uppercase tracking-[0.07em] opacity-65">
           Studio Eye Coaching
         </div>
         {#if coaching.isSpotOn && coaching.summary}
@@ -335,8 +584,8 @@
             {#each coaching.callouts as callout (callout.axis)}
               <li class="flex items-start gap-2 text-[12.5px] leading-snug">
                 <span
-                  class="mt-0.5 shrink-0 rounded-md border px-1.5 py-0.5 font-meta text-[10px] font-bold uppercase"
-                  style="border-color: var(--studio-border); background-color: var(--studio-surface);"
+                  class="mt-0.5 shrink-0 rounded-md border px-1.5 py-0.5 font-meta text-[10px] font-bold uppercase tracking-[0.04em]"
+                  style="border-color: var(--studio-hairline); background-color: var(--studio-surface);"
                 >
                   {axisLabel(callout.axis)}
                 </span>
@@ -353,22 +602,23 @@
 
       <!-- Your Mix vs. Studio Optimal -->
       <div
-        class="mt-3 rounded-2xl border-[1.5px] p-3"
+        class="mt-3 rounded-[16px] border p-3"
         style="border-color: var(--studio-hairline);"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="font-display text-xs font-extrabold uppercase tracking-wider opacity-70">
+          <span class="font-display text-[11px] font-extrabold uppercase tracking-[0.07em] opacity-70">
             Your Mix vs. Studio Optimal
           </span>
           <button
             type="button"
-            class="tactile-btn h-7 rounded-full px-2.5 text-[11.5px]"
+            class="tactile-btn hit-target-44 h-7 rounded-full px-2.5 text-[11.5px]"
             onclick={() => {
               audioBridge.onButtonTap();
               onWatchOptimal();
             }}
           >
-            ▶ Watch Optimal Mix
+            <span class="translate-x-[0.5px] text-[9px]">▶</span>
+            <span>Watch Optimal</span>
           </button>
         </div>
 
@@ -379,7 +629,7 @@
               {#each playerBeads as item (item.pigmentId)}
                 {@const pig = PIGMENT_BY_ID[item.pigmentId]}
                 <span
-                  class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold"
+                  class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums"
                   style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
                 >
                   <span
@@ -400,7 +650,7 @@
               {#each optimalBeads as item (item.pigmentId)}
                 {@const pig = PIGMENT_BY_ID[item.pigmentId]}
                 <span
-                  class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold"
+                  class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums"
                   style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
                 >
                   <span
@@ -410,7 +660,7 @@
                   <span>{formatBeadAmt(item.amount)}</span>
                 </span>
               {/each}
-              <span class="font-meta text-[10.5px] font-semibold opacity-60">
+              <span class="font-meta text-[10.5px] font-semibold opacity-60 tabular-nums">
                 ({optimal.score.toFixed(1)}%)
               </span>
             </div>
@@ -422,23 +672,23 @@
       <div class="mt-3.5 grid grid-cols-2 gap-2">
         <button
           type="button"
-          class="tactile-btn h-10 rounded-full px-3 text-[13.5px]"
+          class="tactile-btn h-10 min-w-0 rounded-full px-3 text-[13.5px]"
           onclick={handleCopyResult}
         >
-          {copyFeedback ?? 'Copy Result'}
+          <span class="min-w-[84px] text-center">{copyFeedback ?? 'Copy Result'}</span>
         </button>
         <button
           type="button"
-          class="tactile-btn h-10 rounded-full px-3 text-[13.5px]"
+          class="tactile-btn h-10 min-w-0 rounded-full px-3 text-[13.5px]"
           onclick={handleShareCard}
         >
-          {cardLoading ? 'Preparing…' : 'Share Card'}
+          <span class="min-w-[84px] text-center">{cardLoading ? 'Preparing…' : 'Share Card'}</span>
         </button>
       </div>
 
       <button
         type="button"
-        class="tactile-btn mt-2 h-9 w-full rounded-full px-3 text-[13px]"
+        class="tactile-btn mt-2 h-10 w-full rounded-full px-3 text-[13px]"
         onclick={handleChallengeFriend}
       >
         {challengeFeedback ?? 'Challenge a Friend with This Color'}
@@ -447,8 +697,8 @@
 
     <!-- Pinned Next Round CTA (always visible without scrolling on 375x667) -->
     <div
-      class="shrink-0 border-t px-4 py-3"
-      style="border-color: var(--studio-hairline); background-color: var(--studio-surface);"
+      class="shrink-0 border-t px-4 pt-3"
+      style="border-color: var(--studio-hairline); background-color: var(--studio-surface); padding-bottom: max(12px, env(safe-area-inset-bottom));"
     >
       <div class="flex items-center gap-2">
         <button
@@ -478,28 +728,35 @@
 
 <!-- In-Modal Visual Polaroid Fallback ("Press & hold to save") -->
 {#if showCardModal && renderedCard}
-  <div
-    class="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-    role="dialog"
-    aria-modal="true"
-    aria-label="Save Visual Share Card"
-  >
-    <div class="tactile-card flex max-h-[90dvh] w-full max-w-[360px] flex-col items-center rounded-3xl p-4">
+  <div class="fixed inset-0 z-[60] flex items-center justify-center p-4">
+    <button
+      type="button"
+      aria-label="Close share card"
+      class="fixed inset-0 bg-black/70 backdrop-blur-xs"
+      onclick={() => (showCardModal = false)}
+    ></button>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Save Visual Share Card"
+      class="tactile-card relative z-10 flex max-h-[90dvh] w-full max-w-[360px] flex-col items-center rounded-[24px] p-4"
+    >
       <div class="mb-2 flex w-full items-center justify-between">
         <span class="font-display text-sm font-extrabold">Polaroid Share Card</span>
         <button
           type="button"
-          class="tactile-btn h-8 w-8 rounded-full p-0 text-xs"
+          class="tactile-btn hit-target-44 h-8 w-8 rounded-full p-0 text-xs"
+          aria-label="Close share card"
           onclick={() => (showCardModal = false)}
         >
-          ✕
+          <span class="translate-y-[-0.5px]">✕</span>
         </button>
       </div>
       <img
         src={renderedCard.dataUrl}
         alt="Splotch match card for {target.colorName}"
-        class="max-h-[62dvh] w-auto rounded-2xl border-2 object-contain"
-        style="border-color: var(--studio-border); user-select: auto; -webkit-user-select: auto; -webkit-touch-callout: default;"
+        class="max-h-[62dvh] w-auto rounded-[16px] border object-contain"
+        style="border-color: var(--studio-hairline); user-select: auto; -webkit-user-select: auto; -webkit-touch-callout: default;"
       />
       <p class="mt-2.5 text-center font-meta text-xs font-semibold opacity-75">
         Press &amp; hold image to save to Photos

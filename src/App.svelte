@@ -44,6 +44,7 @@
   import MixingSlab from './components/MixingSlab.svelte';
   import PigmentTray from './components/PigmentTray.svelte';
   import RoundBreakdownSheet from './components/RoundBreakdownSheet.svelte';
+  import StudioToast, { type ToastItem } from './components/StudioToast.svelte';
   import SwatchbookModal from './components/SwatchbookModal.svelte';
   import TargetSwatchStrip from './components/TargetSwatchStrip.svelte';
   import TopBar from './components/TopBar.svelte';
@@ -71,8 +72,6 @@
   let tossPulseKey = $state(0);
 
   let fullShakeKey = $state(0);
-  let showFullHint = $state(false);
-  let fullHintTimer: ReturnType<typeof setTimeout> | null = null;
 
   interface FlyingDrop {
     id: number;
@@ -87,8 +86,8 @@
   let dropTimers: ReturnType<typeof setTimeout>[] = [];
   let islandEl: HTMLElement | undefined = $state();
 
-  let clearToast = $state(false);
-  let clearToastTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeToast = $state<ToastItem | null>(null);
+  let toastSeq = 0;
   let replayTimers: ReturnType<typeof setTimeout>[] = [];
   let finishTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -142,10 +141,21 @@
     }
   });
 
+  function showToast(
+    message: string,
+    opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number },
+  ) {
+    activeToast = {
+      id: ++toastSeq,
+      message,
+      actionLabel: opts?.actionLabel,
+      onAction: opts?.onAction,
+      durationMs: opts?.durationMs ?? 2200,
+    };
+  }
+
   function clearPendingTimers() {
-    if (clearToastTimer) clearTimeout(clearToastTimer);
     if (finishTimer) clearTimeout(finishTimer);
-    if (fullHintTimer) clearTimeout(fullHintTimer);
     for (const id of replayTimers) clearTimeout(id);
     for (const id of dropTimers) clearTimeout(id);
     replayTimers = [];
@@ -205,7 +215,7 @@
     roundBreakdown = null;
     target = nextTarget;
     mix = createPigmentMix('classic_10dab');
-    showFullHint = false;
+    activeToast = null;
     slab.clear();
     mixProgress = 0;
   }
@@ -220,6 +230,13 @@
 
   function spawnFlyingDrop(hex: string, origin?: { x: number; y: number }) {
     if (!origin || !islandEl) return;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
     const rect = islandEl.getBoundingClientRect();
     const targetX = rect.left + rect.width * 0.5;
     const targetY = rect.top + rect.height * 0.58;
@@ -243,11 +260,7 @@
     audioBridge.unlock();
     audioBridge.onErrorBonk();
     fullShakeKey += 1;
-    showFullHint = true;
-    if (fullHintTimer) clearTimeout(fullHintTimer);
-    fullHintTimer = setTimeout(() => {
-      showFullHint = false;
-    }, 1900);
+    showToast('Full! Tap Toss Half or Done', { durationMs: 1900 });
   }
 
   function handleAddDab(pigment: PigmentDef, index: number, origin?: { x: number; y: number }) {
@@ -273,8 +286,7 @@
   function handleUndo() {
     if (mix.history.length === 0 || isFinishing || isReplayingOptimal) return;
     audioBridge.unlock();
-    clearToast = false;
-    showFullHint = false;
+    activeToast = null;
 
     const nextMix = undo(mix);
     mix = nextMix;
@@ -285,7 +297,6 @@
   function handleClearSlab() {
     if (isEmpty || isFinishing || isReplayingOptimal) return;
     audioBridge.unlock();
-    showFullHint = false;
 
     const nextMix = clearMix(mix);
     mix = nextMix;
@@ -293,17 +304,17 @@
     mixProgress = 0;
     audioBridge.onClear();
 
-    clearToast = true;
-    if (clearToastTimer) clearTimeout(clearToastTimer);
-    clearToastTimer = setTimeout(() => {
-      clearToast = false;
-    }, 3200);
+    showToast('Slab cleared', {
+      actionLabel: 'Undo',
+      onAction: handleUndo,
+      durationMs: 3200,
+    });
   }
 
   function handleTossHalf() {
     if (isEmpty || isFinishing || isReplayingOptimal) return;
     audioBridge.unlock();
-    showFullHint = false;
+    activeToast = null;
 
     const nextMix = tossHalf(mix);
     mix = nextMix;
@@ -475,34 +486,7 @@
     />
   </section>
 
-  {#if clearToast}
-    <div class="pointer-events-none fixed inset-x-0 bottom-20 z-40 flex justify-center px-4">
-      <div
-        class="tactile-card pointer-events-auto flex items-center gap-3 rounded-full px-3.5 py-1.5 text-xs font-bold"
-      >
-        <span>Slab cleared</span>
-        <button
-          type="button"
-          class="font-display font-black underline underline-offset-2"
-          onclick={handleUndo}
-        >
-          Undo
-        </button>
-      </div>
-    </div>
-  {/if}
-
-  {#if showFullHint}
-    <div class="pointer-events-none fixed inset-x-0 bottom-[168px] z-40 flex justify-center px-4">
-      <div
-        role="status"
-        aria-live="polite"
-        class="tactile-card rounded-full px-3.5 py-1.5 font-display text-xs font-extrabold"
-      >
-        Full! Tap Toss Half or Done
-      </div>
-    </div>
-  {/if}
+  <StudioToast toast={activeToast} onDismiss={() => (activeToast = null)} />
 
   <PigmentTray
     amounts={mix.amounts}
@@ -540,6 +524,7 @@
     onPlayNext={() => resetRound(createEndlessTarget())}
     onRemix={() => resetRound(target)}
     onClose={() => (showBreakdown = false)}
+    onNotify={(msg) => showToast(msg, { durationMs: 1800 })}
   />
 {/if}
 
