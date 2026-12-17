@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import {
+    formatDabCount,
     PIGMENT_BY_ID,
     type CoachingResult,
     type PigmentAmounts,
@@ -113,6 +114,8 @@
     dabsUsed,
     closenessArc,
     shareUrl,
+    mixAmounts,
+    quip: coaching.summary,
   });
 
   const challengeDelta = $derived(
@@ -120,11 +123,6 @@
       ? Math.round((coaching.score - target.challenge.challengerScore) * 10) / 10
       : null,
   );
-
-  function formatBeadAmt(amount: number): string {
-    if (Math.abs(amount - Math.round(amount)) < 0.05) return String(Math.round(amount));
-    return amount.toFixed(1);
-  }
 
   function axisLabel(axis: 'lightness' | 'chroma' | 'hue'): string {
     if (axis === 'lightness') return 'Value';
@@ -379,27 +377,42 @@
 
   async function handleShareCard() {
     audioBridge.onButtonTap();
-    if (!renderedCard) {
+    let card = renderedCard;
+    if (!card) {
+      cardLoading = true;
+      card = await renderShareCardPng(shareInput);
+      renderedCard = card;
+      cardLoading = false;
+    }
+    if (!card) {
       showCardModal = true;
       return;
     }
     const text = buildSpoilerFreeShareText(shareInput);
     if (
-      renderedCard.file &&
+      card.file &&
       typeof navigator !== 'undefined' &&
-      typeof navigator.share === 'function' &&
-      typeof navigator.canShare === 'function' &&
-      navigator.canShare({ files: [renderedCard.file] })
+      typeof navigator.share === 'function'
     ) {
+      let canShareFiles = false;
       try {
-        await navigator.share({
-          files: [renderedCard.file],
-          title: `Splotch · ${target.colorName}`,
-          text,
-        });
-        return;
-      } catch (err) {
-        if ((err as DOMException)?.name === 'AbortError') return;
+        canShareFiles =
+          typeof navigator.canShare === 'function' &&
+          navigator.canShare({ files: [card.file] });
+      } catch {
+        canShareFiles = false;
+      }
+      if (canShareFiles) {
+        try {
+          await navigator.share({
+            files: [card.file],
+            title: `Splotch · ${target.colorName}`,
+            text,
+          });
+          return;
+        } catch (err) {
+          if ((err as DOMException)?.name === 'AbortError') return;
+        }
       }
     }
     showCardModal = true;
@@ -573,7 +586,7 @@
         </div>
       {/if}
 
-      <!-- OKLCH Artist Coaching -->
+      <!-- Painter-Voiced Studio Quip & OKLCH Artist Coaching -->
       <div
         class="mt-3 rounded-[16px] border p-3"
         style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline);"
@@ -581,10 +594,16 @@
         <div class="mb-1.5 font-display text-[10.5px] font-extrabold uppercase tracking-[0.08em] opacity-60">
           Studio Eye Coaching
         </div>
-        {#if coaching.isSpotOn && coaching.summary}
-          <p class="text-[13px] font-semibold leading-snug">{coaching.summary}</p>
-        {:else if coaching.callouts.length > 0}
-          <ul class="space-y-1.5">
+        {#if coaching.summary}
+          <p class="font-display text-[13.5px] font-extrabold leading-snug tracking-[-0.005em]">
+            {coaching.summary}
+          </p>
+        {/if}
+        {#if coaching.score < 99.5 && coaching.callouts.length > 0}
+          <ul
+            class="space-y-1.5 {coaching.summary ? 'mt-2.5 border-t pt-2.5' : ''}"
+            style="border-color: var(--studio-hairline);"
+          >
             {#each coaching.callouts as callout (callout.axis)}
               <li class="flex items-start gap-2 text-[12.5px] leading-snug">
                 <span
@@ -597,7 +616,7 @@
               </li>
             {/each}
           </ul>
-        {:else}
+        {:else if !coaching.summary}
           <p class="text-[13px] font-medium opacity-80">
             Very close — only subtle micro-adjustments separate your mix from the target.
           </p>
@@ -640,7 +659,7 @@
                     class="h-3 w-3 rounded-full border border-black/25"
                     style="background-color: {pig.hex};"
                   ></span>
-                  <span>{formatBeadAmt(item.amount)}</span>
+                  <span>{formatDabCount(item.amount)}</span>
                 </span>
               {/each}
             </div>
@@ -661,7 +680,7 @@
                     class="h-3 w-3 rounded-full border border-black/25"
                     style="background-color: {pig.hex};"
                   ></span>
-                  <span>{formatBeadAmt(item.amount)}</span>
+                  <span>{formatDabCount(item.amount)}</span>
                 </span>
               {/each}
               <span class="font-meta text-[10.5px] font-semibold opacity-60 tabular-nums">

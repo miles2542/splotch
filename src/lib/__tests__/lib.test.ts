@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addDab, clearMix, createPigmentMix, tossHalf, undo } from '../../engine/color';
+import { inspectTargetColor } from '../colorInspector';
 import { getNearestColorName, STUDIO_COLOR_NAMES } from '../colorNames';
 import {
   buildChallengeUrl,
@@ -15,7 +16,12 @@ import {
   recordRoundResult,
   savePersistedState,
 } from '../gameState';
-import { buildSpoilerFreeShareText } from '../shareCard';
+import {
+  buildRecipeStripItems,
+  buildSpoilerFreeShareText,
+  SHARE_CARD_HEIGHT,
+  SHARE_CARD_WIDTH,
+} from '../shareCard';
 import {
   analyzeSpriteLuminance,
   linearToSrgb,
@@ -237,5 +243,85 @@ describe('Splotch Studio UI Libs', () => {
     expect(peakG).toBeGreaterThan(120);
     expect(peakB).toBeGreaterThan(120);
     expect(Math.max(peakR, peakG, peakB) - Math.min(peakR, peakG, peakB)).toBeLessThanOrEqual(3);
+  });
+
+  it('inspects target colors into HEX/RGB/HSL/OKLCH with a neutral non-spoiler studio profile', () => {
+    const teal = inspectTargetColor('#2A5C60');
+    expect(teal.hex).toBe('#2A5C60');
+    expect(teal.rgb).toEqual({ r: 42, g: 92, b: 96 });
+    expect(teal.rgbText).toBe('42, 92, 96');
+    expect(teal.hslText).toContain('%');
+    expect(teal.oklchText).toContain('°');
+    expect(teal.profile.toLowerCase()).toContain('teal');
+    expect(teal.profile).not.toMatch(/phthalo|cadmium|ultramarine|umber|ochre|hansa|quin|titanium|mars/i);
+
+    const gray = inspectTargetColor('#777777');
+    expect(gray.oklch.h).toBeNull();
+    expect(gray.oklchText).toContain('—');
+    expect(gray.profile.toLowerCase()).toContain('neutral');
+  });
+
+  it('builds 1080x1350 Polaroid recipe strips with formatDabCount and never emits 0x labels', () => {
+    expect(SHARE_CARD_WIDTH).toBe(1080);
+    expect(SHARE_CARD_HEIGHT).toBe(1350);
+
+    let mix = createPigmentMix('classic_10dab');
+    mix = addDab(mix, 'mars_black', 3);
+    mix = addDab(mix, 'phthalo_blue', 2);
+    mix = addDab(mix, 'cadmium_red', 0.04);
+
+    const items = buildRecipeStripItems(mix.amounts);
+    expect(items.map((i) => i.label)).toEqual(['3× Black', '2× Phthalo', '<0.1× Cad Red']);
+    expect(items.every((i) => !i.label.startsWith('0×'))).toBe(true);
+  });
+
+  it('persists volume and vibrationEnabled defaults and clamps invalid stored volume', () => {
+    const origStorage = globalThis.localStorage;
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: () => null,
+      length: 0,
+    } as Storage;
+
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: mockStorage,
+      });
+
+      const fresh = createDefaultState();
+      expect(fresh.settings.volume).toBe(0.85);
+      expect(fresh.settings.vibrationEnabled).toBe(true);
+
+      savePersistedState({
+        ...fresh,
+        settings: { ...fresh.settings, volume: 0.42, vibrationEnabled: false },
+      });
+      const reloaded = loadPersistedState();
+      expect(reloaded.settings.volume).toBe(0.42);
+      expect(reloaded.settings.vibrationEnabled).toBe(false);
+
+      // Out-of-range volume clamps safely
+      savePersistedState({
+        ...fresh,
+        settings: { ...fresh.settings, volume: 4.5 },
+      });
+      expect(loadPersistedState().settings.volume).toBe(1);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: origStorage,
+      });
+    }
   });
 });
