@@ -764,6 +764,7 @@
             <button
               type="button"
               class="tactile-btn hit-target-44 h-7.5 shrink-0 whitespace-nowrap rounded-full px-3 text-[11.5px]"
+              aria-label="Watch optimal pigment mix replay"
               onclick={() => {
                 audioBridge.onButtonTap();
                 onWatchOptimal();
@@ -798,6 +799,7 @@
         <button
           type="button"
           class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-2 text-[12.5px]"
+          aria-label="Share Polaroid match card"
           onclick={handleShareCard}
         >
           <svg
@@ -820,6 +822,7 @@
         <button
           type="button"
           class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-2 text-[12.5px]"
+          aria-label="Copy spoiler-free match result"
           onclick={handleCopyResult}
         >
           <svg
@@ -841,6 +844,7 @@
         <button
           type="button"
           class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-2 text-[12.5px]"
+          aria-label="Share friend challenge link"
           onclick={handleChallengeFriend}
         >
           <svg

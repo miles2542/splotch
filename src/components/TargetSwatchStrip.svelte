@@ -166,13 +166,15 @@
 ></button>
 
 <div
+  data-tour-target="top-studio"
   class="relative z-[35] flex items-center gap-3 px-3 py-2.5 sm:gap-3.5 sm:px-3.5"
   style="border-bottom: 1px solid var(--island-hairline); color: var(--island-ink);"
 >
   <!-- Linear-Light Tinted Photographic Impasto Smear Swatch (tappable inspector trigger) -->
   <button
     type="button"
-    aria-label="Inspect target color {target.colorName}"
+    aria-label="Inspect target color {target.colorName} (HEX and OKLCH)"
+    title="Tap to inspect color specs"
     aria-haspopup="dialog"
     aria-expanded={inspectorOpen}
     class="press-pill relative h-[58px] w-[100px] shrink-0 rounded-[14px] p-0 sm:h-[60px] sm:w-[112px]"
@@ -302,10 +304,10 @@
 
       <button
         type="button"
-        class="tactile-btn h-8 min-w-[68px] shrink-0 rounded-full px-2.5 text-[11.5px]"
+        class="tactile-btn h-8 min-w-[78px] shrink-0 rounded-full px-2.5 text-[11.5px]"
         onclick={handleCopyHex}
       >
-        {copyDone ? 'Copied!' : 'Copy'}
+        {copyDone ? 'Copied!' : 'Copy HEX'}
       </button>
     </div>
 

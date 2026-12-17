@@ -314,6 +314,7 @@
 
 <div
   bind:this={containerEl}
+  data-tour-target="mix-zone"
   role="application"
   aria-label="Paint mixing slab"
   class="relative flex-1 min-h-0 w-full overflow-hidden rounded-b-[20px] select-none"

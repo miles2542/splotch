@@ -88,6 +88,7 @@
 </script>
 
 <footer
+  data-tour-target="action-bar"
   class="flex items-center gap-2 px-3 pt-1.5 sm:gap-2.5 sm:px-3.5"
   style="padding-bottom: max(12px, env(safe-area-inset-bottom));"
 >
@@ -96,7 +97,8 @@
     type="button"
     class="tactile-btn h-12 flex-[0.92] overflow-hidden whitespace-nowrap rounded-full px-2.5 text-[14px] sm:px-3 sm:text-[15px]"
     disabled={!canUndo || busy}
-    title="Tap to Undo · Hold to Clear"
+    aria-label="Undo last move, or press and hold to clear the slab"
+    title="Tap to undo · Hold to clear slab"
     onpointerdown={startUndoPress}
     onpointerup={endUndoPress}
     onpointerleave={stopHoldTimer}
@@ -128,11 +130,16 @@
     type="button"
     class="tactile-btn h-12 flex-[1.32] gap-1 whitespace-nowrap rounded-full px-2.5 text-[14px] sm:gap-1.5 sm:px-3 sm:text-[15px]"
     disabled={!canTossHalf || busy}
-    title={canTossHalf
-      ? 'Toss half the blended paint'
+    aria-label={canTossHalf
+      ? 'Toss half of the blended paint'
       : belowTossMin
         ? 'Minimum paint reached'
-        : 'Swirl to blend first'}
+        : 'Swirl paint smooth before tossing half'}
+    title={canTossHalf
+      ? 'Toss half the blended paint for finer ratios'
+      : belowTossMin
+        ? 'Minimum paint amount reached'
+        : 'Swirl paint smooth before tossing half'}
     onclick={onTossHalf}
   >
     <span class="font-meta text-[14px] font-bold sm:text-[15px]">½</span>
@@ -144,6 +151,8 @@
     type="button"
     class="tactile-btn tactile-btn-primary h-12 flex-[1.0] whitespace-nowrap rounded-full px-3 text-[14.5px] sm:px-3.5 sm:text-[15.5px]"
     disabled={!canDone || busy}
+    aria-label="Submit your mix and see match score"
+    title="Check your match"
     onclick={onDone}
   >
     <svg

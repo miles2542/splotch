@@ -125,7 +125,7 @@
             {stats.avgMatch7d !== null ? `${stats.avgMatch7d.toFixed(1)}%` : '—'}
           </div>
           <div class="font-meta text-[10px] font-bold uppercase tracking-[0.06em] opacity-65">
-            7d Avg
+            7-Day Avg
           </div>
         </div>
         <div
@@ -136,7 +136,7 @@
             {stats.medianDeltaE7d !== null ? stats.medianDeltaE7d.toFixed(1) : '—'}
           </div>
           <div class="font-meta text-[10px] font-bold uppercase tracking-[0.06em] opacity-65">
-            7d Med ΔE
+            7-Day Med ΔE
           </div>
         </div>
       </div>

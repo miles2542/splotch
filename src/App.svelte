@@ -36,6 +36,7 @@
     loadPersistedState,
     parseChallengeFromSearch,
     recordRoundResult,
+    resetProgress,
     savePersistedState,
     type ActiveTarget,
     type DarkMatMode,
@@ -52,7 +53,9 @@
   import PaletteStudioSheet from './components/PaletteStudioSheet.svelte';
   import PigmentTray from './components/PigmentTray.svelte';
   import RoundBreakdownSheet from './components/RoundBreakdownSheet.svelte';
+  import SettingsSheet from './components/SettingsSheet.svelte';
   import StudioToast, { type ToastItem } from './components/StudioToast.svelte';
+  import StudioTour from './components/StudioTour.svelte';
   import SwatchbookModal from './components/SwatchbookModal.svelte';
   import TargetSwatchStrip from './components/TargetSwatchStrip.svelte';
   import TopBar from './components/TopBar.svelte';
@@ -76,6 +79,8 @@
   let showBreakdown = $state(false);
   let showSwatchbook = $state(false);
   let showPaletteStudio = $state(false);
+  let showSettings = $state(false);
+  let showStudioTour = $state(false);
   let isFinishing = $state(false);
   let isReplayingOptimal = $state(false);
   let replayKnifePose = $state<SwirlReplayFrame | null>(null);
@@ -95,6 +100,7 @@
   let replayTimers: ReturnType<typeof setTimeout>[] = [];
   let replayToken = 0;
   let finishTimer: ReturnType<typeof setTimeout> | null = null;
+  let tourAutoTimer: ReturnType<typeof setTimeout> | null = null;
   let breakdownOpenerEl = $state.raw<HTMLElement | null>(null);
 
   let roundBreakdown = $state<{
@@ -131,9 +137,24 @@
     audioBridge.setMuted(persisted.settings.muted);
     audioBridge.setVolume(persisted.settings.volume);
     audioBridge.setVibrationEnabled(persisted.settings.vibrationEnabled);
+
+    const hasChallengeParam =
+      target.mode === 'challenge' ||
+      (typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).has('challenge'));
+    if (!persisted.settings.hasSeenTour && !hasChallengeParam) {
+      tourAutoTimer = setTimeout(() => {
+        tourAutoTimer = null;
+        showStudioTour = true;
+      }, 250);
+    }
   });
 
   onDestroy(() => {
+    if (tourAutoTimer) {
+      clearTimeout(tourAutoTimer);
+      tourAutoTimer = null;
+    }
     clearPendingTimers();
     unmountAudio?.();
     unmountAudio = null;
@@ -314,7 +335,7 @@
     audioBridge.unlock();
     audioBridge.onErrorBonk();
     fullShakeKey += 1;
-    showToast('Full! Tap Toss Half or Done', { durationMs: 1900 });
+    showToast('Slab full — tap ½ Toss Half or Done', { durationMs: 1900 });
   }
 
   function handleAddDab(pigment: PigmentDef, index: number, _origin?: { x: number; y: number }) {
@@ -538,16 +559,38 @@
     );
   }
 
-  function handleToggleTheme(theme: ThemeMode) {
-    updateSettings({ theme });
-  }
-
-  function handleToggleDarkMat(darkMat: DarkMatMode) {
-    updateSettings({ darkMat });
+  function handleSelectGround(theme: ThemeMode, darkMat?: DarkMatMode) {
+    updateSettings(darkMat ? { theme, darkMat } : { theme });
   }
 
   function handleToggleHandedness(handedness: Handedness) {
     updateSettings({ handedness });
+  }
+
+  function handleReplayTour() {
+    showStudioTour = true;
+  }
+
+  function handleFinishTour() {
+    showStudioTour = false;
+    if (!persisted.settings.hasSeenTour) {
+      updateSettings({ hasSeenTour: true });
+    }
+  }
+
+  function handleResetProgress() {
+    clearPendingTimers();
+    isFinishing = false;
+    isReplayingOptimal = false;
+    showBreakdown = false;
+    roundBreakdown = null;
+    mix = createPigmentMix('classic_10dab');
+    slab.clear({ recordSnapshot: false, clearHistory: true });
+    isBlended = false;
+
+    persisted = resetProgress(persisted);
+    savePersistedState(persisted);
+    showToast('Progress cleared — fresh studio ready', { durationMs: 2600 });
   }
 
   function handleToggleMuted() {
@@ -590,27 +633,16 @@
     {dailyNumber}
     {dailyDoneToday}
     endlessVibe={persisted.settings.endlessVibe}
-    theme={persisted.settings.theme}
-    darkMat={persisted.settings.darkMat}
-    handedness={persisted.settings.handedness}
-    muted={persisted.settings.muted}
-    volume={persisted.settings.volume}
-    vibrationEnabled={persisted.settings.vibrationEnabled}
     {swatchCount}
+    settingsOpen={showSettings}
     onSelectMode={handleSelectMode}
     onOpenPaletteStudio={() => (showPaletteStudio = true)}
     onOpenSwatchbook={() => (showSwatchbook = true)}
-    onToggleTheme={handleToggleTheme}
-    onToggleDarkMat={handleToggleDarkMat}
-    onToggleHandedness={handleToggleHandedness}
-    onToggleMuted={handleToggleMuted}
-    onChangeVolume={handleChangeVolume}
-    onPreviewVolume={handlePreviewVolume}
-    onToggleVibration={handleToggleVibration}
+    onOpenSettings={() => (showSettings = true)}
   />
 
   <section
-    aria-label="Color-Critical Mixing Island"
+    aria-label="Paint mixing area"
     class="color-island mx-3.5 mt-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[22px]"
   >
     <TargetSwatchStrip {target} {volume} {fullShakeKey} />
@@ -692,4 +724,28 @@
     onSelectCustomColor={handleSelectCustomColor}
     onClose={() => (showPaletteStudio = false)}
   />
+{/if}
+
+{#if showSettings}
+  <SettingsSheet
+    theme={persisted.settings.theme}
+    darkMat={persisted.settings.darkMat}
+    handedness={persisted.settings.handedness}
+    muted={persisted.settings.muted}
+    volume={persisted.settings.volume}
+    vibrationEnabled={persisted.settings.vibrationEnabled}
+    onSelectGround={handleSelectGround}
+    onToggleHandedness={handleToggleHandedness}
+    onToggleMuted={handleToggleMuted}
+    onChangeVolume={handleChangeVolume}
+    onPreviewVolume={handlePreviewVolume}
+    onToggleVibration={handleToggleVibration}
+    onReplayTour={handleReplayTour}
+    onResetProgress={handleResetProgress}
+    onClose={() => (showSettings = false)}
+  />
+{/if}
+
+{#if showStudioTour}
+  <StudioTour onFinish={handleFinishTour} />
 {/if}

@@ -395,7 +395,7 @@
           Color Studio
         </h2>
         <p class="font-meta text-[11.5px] font-semibold opacity-65">
-          Pick a vibe, custom color, or sample a photo
+          Pick a palette vibe, custom HEX, or sample a photo
         </p>
       </div>
       <button
@@ -713,7 +713,7 @@
           <!-- Primary CTA -->
           <button
             type="button"
-            class="tactile-cta h-11 w-full rounded-full font-display text-[15px] font-black"
+            class="tactile-btn tactile-btn-primary h-11 w-full rounded-full text-[15px]"
             onclick={handleMixPickedColor}
           >
             Mix This Color
@@ -773,14 +773,14 @@
                   Choose a photo from your device
                 </div>
                 <p class="mt-0.5 font-meta text-[11.5px] font-medium opacity-65">
-                  Stays private on-device · never uploaded
+                  Your photo stays private on this device — never uploaded
                 </p>
               </div>
             </button>
           {:else}
             <div class="flex items-center justify-between gap-2">
               <span class="font-meta text-[11px] font-semibold opacity-65">
-                Tap or drag anywhere to sample a pixel
+                Tap or drag anywhere to sample a color
               </span>
               <button
                 type="button"
@@ -934,7 +934,7 @@
             <!-- Primary CTA -->
             <button
               type="button"
-              class="tactile-cta h-11 w-full rounded-full font-display text-[15px] font-black"
+              class="tactile-btn tactile-btn-primary h-11 w-full rounded-full text-[15px]"
               onclick={handleMixPhotoColor}
             >
               Mix This Color

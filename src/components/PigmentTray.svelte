@@ -129,7 +129,7 @@
     type="button"
     class="dollop-btn group relative flex h-[54px] w-[54px] items-center justify-center rounded-full p-0 sm:h-[58px] sm:w-[58px]"
     style="opacity: {disabled || full ? 0.45 : 1}; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
-    aria-label="Add {pigment.name} ({pigment.ciCode})"
+    aria-label="Squeeze {pigment.name} ({pigment.ciCode})"
     title="{pigment.name} ({pigment.ciCode})"
     oncontextmenu={preventContextMenu}
     onclick={(ev) => handleTap(pigment, idx, ev)}
@@ -171,7 +171,8 @@
 {/snippet}
 
 <section
-  aria-label="9-Pigment Paint Tray"
+  data-tour-target="mix-zone"
+  aria-label="Paint Pigment Tray"
   class="relative px-3 pt-2.5 pb-1.5"
 >
   <!-- Subtle Floating Pigment Name Pill (zero layout shift, interruptible) -->

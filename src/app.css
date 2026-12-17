@@ -709,6 +709,54 @@ a:focus-visible,
   animation: plop-settle 250ms var(--ease-out) forwards;
 }
 
+/* First-Impression Studio Tour animations */
+@keyframes tour-dot-bob {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-4px) scale(1.08);
+  }
+}
+
+.animate-tour-dot {
+  animation: tour-dot-bob 2.2s var(--ease-in-out) infinite;
+}
+
+@keyframes tour-hold-ring {
+  0% {
+    stroke-dashoffset: 44;
+    opacity: 0.45;
+  }
+  65% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  85% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 44;
+    opacity: 0.45;
+  }
+}
+
+.animate-hold-ring {
+  stroke-dasharray: 44;
+  stroke-dashoffset: 44;
+  animation: tour-hold-ring 2.1s var(--ease-out) infinite;
+}
+
+.tour-spotlight-box {
+  transition:
+    top 260ms var(--ease-out),
+    left 260ms var(--ease-out),
+    width 260ms var(--ease-out),
+    height 260ms var(--ease-out),
+    opacity 200ms var(--ease-out);
+}
+
 /* Reduced motion: clean 160ms opacity crossfades, zero vestibular transform motion */
 @media (prefers-reduced-motion: reduce) {
   .tactile-btn,
@@ -776,8 +824,14 @@ a:focus-visible,
   .animate-extrude-drop,
   .animate-tube-squeeze,
   .animate-nozzle-bead,
-  .animate-plop-settle {
+  .animate-plop-settle,
+  .animate-tour-dot,
+  .animate-hold-ring {
     animation: none !important;
+  }
+
+  .tour-spotlight-box {
+    transition: opacity 160ms ease !important;
   }
 
   .animate-stamp-pop,
