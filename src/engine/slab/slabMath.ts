@@ -1,6 +1,9 @@
 import type {
   ColorHomogeneityStats,
   HandleToBladeOffset,
+  KnifeAnchorPoint,
+  KnifeOverlayGeometry,
+  KnifeSpriteProjection,
   ReadonlyRgbTuple,
   ResolvedBladePose,
   RgbTuple,
@@ -60,6 +63,97 @@ export function resolveBladeTipFromHandle(
   const bladeX = clamp(handleX + offset.dx * sign, 0.02, 0.98);
   const bladeY = clamp(handleY + offset.dy, 0.02, 0.98);
   return { bladeX, bladeY, handleX, handleY };
+}
+
+/**
+ * Computes CSS overlay transform parameters and handle-to-blade offset for a palette knife sprite.
+ * Mirroring the image (`scaleX(-1)` around its center) maps any normalized anchor `x` to `1 - x`.
+ * Translating the wrapper by `-renderedHandleGrip * 100%` places the grip anchor directly at the
+ * outer pivot `(0, 0)` (with `transform-origin: 0 0`), ensuring pixel-exact pointer alignment in
+ * both right-handed and left-handed modes.
+ */
+export function computeKnifeOverlayGeometry(
+  handleGrip: KnifeAnchorPoint,
+  bladeTip: KnifeAnchorPoint,
+  spriteWidth: number,
+  spriteHeight: number,
+  slabWidth: number,
+  slabHeight: number,
+  handedness: SlabHandedness = 'right',
+): KnifeOverlayGeometry {
+  const safeSlabW = Math.max(1, slabWidth);
+  const safeSlabH = Math.max(1, slabHeight);
+  const isLeft = handedness === 'left';
+
+  const renderedHandleGrip: KnifeAnchorPoint = {
+    x: isLeft ? 1 - handleGrip.x : handleGrip.x,
+    y: handleGrip.y,
+  };
+  const renderedBladeTip: KnifeAnchorPoint = {
+    x: isLeft ? 1 - bladeTip.x : bladeTip.x,
+    y: bladeTip.y,
+  };
+
+  return {
+    handedness,
+    scaleX: isLeft ? -1 : 1,
+    renderedHandleGrip,
+    renderedBladeTip,
+    translateXPct: -renderedHandleGrip.x * 100,
+    translateYPct: -renderedHandleGrip.y * 100,
+    offset: {
+      dx: ((bladeTip.x - handleGrip.x) * spriteWidth) / safeSlabW,
+      dy: ((bladeTip.y - handleGrip.y) * spriteHeight) / safeSlabH,
+    },
+  };
+}
+
+/**
+ * Projects the rendered palette knife's handle grip and blade tip anchors into slab pixel &
+ * normalized coordinates for a given pointer position `(pointerX, pointerY)` at zero tilt.
+ */
+export function projectKnifeSpriteToSlab(
+  pointerX: number,
+  pointerY: number,
+  handleGrip: KnifeAnchorPoint,
+  bladeTip: KnifeAnchorPoint,
+  spriteWidth: number,
+  spriteHeight: number,
+  slabWidth: number,
+  slabHeight: number,
+  handedness: SlabHandedness = 'right',
+): KnifeSpriteProjection {
+  const safeSlabW = Math.max(1, slabWidth);
+  const safeSlabH = Math.max(1, slabHeight);
+  const geom = computeKnifeOverlayGeometry(
+    handleGrip,
+    bladeTip,
+    spriteWidth,
+    spriteHeight,
+    safeSlabW,
+    safeSlabH,
+    handedness,
+  );
+  const pivotPxX = clamp(pointerX, 0, 1) * safeSlabW;
+  const pivotPxY = clamp(pointerY, 0, 1) * safeSlabH;
+  const offsetPxX = (geom.translateXPct / 100) * spriteWidth;
+  const offsetPxY = (geom.translateYPct / 100) * spriteHeight;
+
+  const handlePixelX = pivotPxX + offsetPxX + geom.renderedHandleGrip.x * spriteWidth;
+  const handlePixelY = pivotPxY + offsetPxY + geom.renderedHandleGrip.y * spriteHeight;
+  const bladePixelX = pivotPxX + offsetPxX + geom.renderedBladeTip.x * spriteWidth;
+  const bladePixelY = pivotPxY + offsetPxY + geom.renderedBladeTip.y * spriteHeight;
+
+  return {
+    handlePixelX,
+    handlePixelY,
+    bladePixelX,
+    bladePixelY,
+    handleNormX: handlePixelX / safeSlabW,
+    handleNormY: handlePixelY / safeSlabH,
+    bladeNormX: bladePixelX / safeSlabW,
+    bladeNormY: bladePixelY / safeSlabH,
+  };
 }
 
 /**
@@ -159,9 +253,15 @@ export function evaluateNeutralStudioLighting(
   wet = 1,
   rim = 0,
 ): RgbTuple {
-  const nLen = Math.hypot(-gradX, -gradY, 1);
-  const nx = -gradX / nLen;
-  const ny = -gradY / nLen;
+  // Smooth C1 gradient compression prevents razor-sharp high-frequency specular spikes
+  const rawGradLen = Math.hypot(gradX, gradY);
+  const gradCompression = 1 / (1 + rawGradLen * 0.95);
+  const gx = gradX * gradCompression;
+  const gy = gradY * gradCompression;
+
+  const nLen = Math.hypot(-gx, -gy, 1);
+  const nx = -gx / nLen;
+  const ny = -gy / nLen;
   const nz = 1 / nLen;
 
   const lLen = Math.hypot(-0.38, 0.48, 0.79);
@@ -179,21 +279,21 @@ export function evaluateNeutralStudioLighting(
 
   const dotNL = nx * lx + ny * ly + nz * lz;
   const slopeDelta = dotNL - lz;
-  const diffuseFactor = clamp(1 + slopeDelta * 0.54, 0.76, 1.22);
+  const diffuseFactor = clamp(1 + slopeDelta * 0.46, 0.8, 1.18);
 
-  const slopeMag = Math.hypot(gradX, gradY);
-  const tGate = clamp((slopeMag - 0.025) / (0.18 - 0.025), 0, 1);
+  const slopeMag = Math.hypot(gx, gy);
+  const tGate = clamp((slopeMag - 0.03) / (0.2 - 0.03), 0, 1);
   const slopeGate = tGate * tGate * (3 - 2 * tGate);
 
   const dotNH = Math.max(0, nx * hx + ny * hy + nz * hz);
-  const tightSpec = Math.max(0, Math.pow(dotNH, 52) - Math.pow(hz, 52));
-  const broadSheen = Math.max(0, Math.pow(dotNH, 14) - Math.pow(hz, 14));
+  const creamySpec = Math.max(0, Math.pow(dotNH, 32) - Math.pow(hz, 32));
+  const velvetSheen = Math.max(0, Math.pow(dotNH, 10) - Math.pow(hz, 10));
   const clampedWet = clamp(wet, 0, 1);
-  const spec = (tightSpec * 0.38 + broadSheen * 0.09) * slopeGate * clampedWet;
+  const spec = (creamySpec * 0.17 + velvetSheen * 0.055) * slopeGate * clampedWet;
 
   const tRim = clamp((rim - 0.08) / (0.45 - 0.08), 0, 1);
   const rimSmooth = tRim * tRim * (3 - 2 * tRim);
-  const edgeAO = 1 - rimSmooth * 0.13;
+  const edgeAO = 1 - rimSmooth * 0.12;
 
   const out: RgbTuple = [0, 0, 0];
   for (let i = 0; i < 3; i++) {

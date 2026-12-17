@@ -203,7 +203,7 @@
   }
 
   function rebuildSlabFromMix(nextMix: PigmentMix) {
-    slab.clear();
+    slab.clear({ recordSnapshot: false, clearHistory: true });
     const hex = syncTargetColorToSlab(nextMix);
 
     for (const action of nextMix.history) {
@@ -232,7 +232,7 @@
     target = nextTarget;
     mix = createPigmentMix('classic_10dab');
     activeToast = null;
-    slab.clear();
+    slab.clear({ recordSnapshot: false, clearHistory: true });
     isBlended = false;
   }
 
@@ -315,7 +315,12 @@
 
     const nextMix = undo(mix);
     mix = nextMix;
-    rebuildSlabFromMix(nextMix);
+    if (slab.undo()) {
+      syncTargetColorToSlab(nextMix);
+      syncBlendFromSlab();
+    } else {
+      rebuildSlabFromMix(nextMix);
+    }
     audioBridge.onUndo();
   }
 
@@ -342,6 +347,7 @@
     activeToast = null;
 
     const nextMix = tossHalf(mix);
+    if (nextMix === mix) return;
     mix = nextMix;
     syncTargetColorToSlab(nextMix);
     slab.tossHalf();
@@ -418,7 +424,7 @@
     showBreakdown = false;
     isReplayingOptimal = true;
 
-    slab.clear();
+    slab.clear({ recordSnapshot: false, clearHistory: true });
     slab.setTargetColor(hexToSRGB(optimal.hex));
     syncBlendFromSlab();
 
@@ -453,7 +459,7 @@
         if (myToken !== replayToken) return;
         audioBridge.onKnifeStart();
         let lastAudioMs = 0;
-        const swirlDurationMs = prefersReducedMotion() ? 420 : 1350;
+        const swirlDurationMs = prefersReducedMotion() ? 480 : 2100;
 
         void slab
           .animateSwirlMix(swirlDurationMs, (frame) => {
@@ -478,7 +484,7 @@
                 if (myToken !== replayToken) return;
                 isReplayingOptimal = false;
                 showBreakdown = true;
-              }, 380),
+              }, 520),
             );
           });
       }, swirlStartMs),

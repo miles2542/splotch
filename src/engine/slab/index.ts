@@ -2,10 +2,19 @@ export * from './types';
 export {
   DEFAULT_HANDLE_TO_BLADE_OFFSET,
   computeHomogeneityFromRgba,
+  computeKnifeOverlayGeometry,
   evaluateNeutralStudioLighting,
   perceptualRgbDistance,
+  projectKnifeSpriteToSlab,
   resolveBladeTipFromHandle,
 } from './slabMath';
-export { SlabEngine, MAX_SLAB_DPR, DAB_BOUND_MIN, DAB_BOUND_MAX } from './SlabEngine';
+export {
+  SlabEngine,
+  MAX_SLAB_DPR,
+  DAB_BOUND_MIN,
+  DAB_BOUND_MAX,
+  DEFAULT_SWIRL_DURATION_MS,
+  MAX_SLAB_SNAPSHOTS,
+} from './SlabEngine';
 export { WebGLSlabRenderer } from './webglRenderer';
 export { Canvas2DSlabRenderer } from './canvas2dRenderer';

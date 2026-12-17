@@ -17,9 +17,11 @@ import type {
   ResolvedBladePose,
   RgbTuple,
   SlabBackend,
+  SlabClearOptions,
   SlabHandedness,
   SlabMountOptions,
   SlabRenderer,
+  SlabRendererSnapshot,
   SwirlReplayFrame,
 } from './types';
 import { WebGLSlabRenderer } from './webglRenderer';
@@ -27,10 +29,13 @@ import { WebGLSlabRenderer } from './webglRenderer';
 export const MAX_SLAB_DPR = 2;
 export const DAB_BOUND_MIN = 0.14;
 export const DAB_BOUND_MAX = 0.86;
+export const DEFAULT_SWIRL_DURATION_MS = 2100;
+export const MAX_SLAB_SNAPSHOTS = 12;
 
 const DEFAULT_SURFACE_HEX = '#EFECE6';
 const DEFAULT_BLADE_WIDTH = 0.125;
 const VOLUME_EPSILON = 1e-6;
+const MIN_TOSS_VOLUME = 1.0;
 const TOSS_ANIM_MS = 240;
 const FINISH_ANIM_MS = 220;
 const HOMOGENEITY_THROTTLE_MS = 250;
@@ -55,6 +60,22 @@ interface ActiveDab {
   mixedAmount: number;
   /** True when dropped with a perceptually distinct color vs existing slab paint. */
   isContrasting: boolean;
+}
+
+interface SlabSnapshot {
+  readonly dabs: ActiveDab[];
+  readonly totalVolume: number;
+  readonly dabSequence: number;
+  readonly targetRgb: RgbTuple | null;
+  readonly knifeTipRgb: RgbTuple;
+  readonly blendProgress: number;
+  readonly blended: boolean;
+  readonly hasUntouchedDab: boolean;
+  readonly lastRmsSpread: number;
+  readonly lastP98Spread: number;
+  readonly lastGpuHomogeneity: ColorHomogeneityStats | null;
+  readonly homogeneityDirty: boolean;
+  readonly rendererSnapshot: SlabRendererSnapshot | null;
 }
 
 interface SwirlAnimState {
@@ -139,6 +160,7 @@ export class SlabEngine {
   private activeAnim: ActiveAnim | null = null;
   private pendingStrokes: KnifeStrokeParams[] = [];
   private dirty = false;
+  private snapshots: SlabSnapshot[] = [];
 
   mount(canvas: HTMLCanvasElement, options: SlabMountOptions = {}): void {
     this.destroy();
@@ -267,6 +289,7 @@ export class SlabEngine {
   ): DabPlacement {
     this.finalizePendingAnimations();
     this.flushPendingStrokes();
+    this.pushSnapshot();
 
     const safeRgb = clampRgb(rgb);
     const seq = this.dabSequence++;
@@ -485,11 +508,12 @@ export class SlabEngine {
   }
 
   /**
-   * Programmatically animates the palette knife along smooth curved figure-8 arcs
-   * across the active dab cluster, visibly marbling and blending into the target color.
+   * Programmatically animates the palette knife along multi-pass sweeping figure-8
+   * and spiral fold arcs across the active dab cluster, visibly marbling and blending
+   * into the target color.
    */
   animateSwirlMix(
-    durationMs = 950,
+    durationMs = DEFAULT_SWIRL_DURATION_MS,
     onFrame?: (frame: SwirlReplayFrame) => void,
   ): Promise<void> {
     this.cancelSwirlMix();
@@ -517,14 +541,14 @@ export class SlabEngine {
     const count = Math.max(1, this.dabs.length);
     const cx = clamp(sumX / count, 0.25, 0.75);
     const cy = clamp(sumY / count, 0.25, 0.75);
-    const rx = clamp(Math.max(0.14, (maxX - minX) * 0.65 + 0.08), 0.14, 0.30);
-    const ry = clamp(Math.max(0.12, (maxY - minY) * 0.65 + 0.07), 0.12, 0.28);
+    const rx = clamp(Math.max(0.16, (maxX - minX) * 0.72 + 0.09), 0.16, 0.34);
+    const ry = clamp(Math.max(0.14, (maxY - minY) * 0.72 + 0.08), 0.14, 0.32);
 
     const startPt = this.evalSwirlPoint(0, cx, cy, rx, ry);
 
     // Deterministic synchronous execution in headless/Node environments
     if (typeof requestAnimationFrame !== 'function') {
-      const steps = 28;
+      const steps = 44;
       let prevX = startPt.x;
       let prevY = startPt.y;
       for (let i = 1; i <= steps; i++) {
@@ -575,14 +599,15 @@ export class SlabEngine {
   }
 
   tossHalf(): void {
-    if (this.totalVolume <= VOLUME_EPSILON) return;
+    if (this.totalVolume < MIN_TOSS_VOLUME - VOLUME_EPSILON) return;
 
     this.finalizePendingAnimations();
     this.flushPendingStrokes();
+    this.pushSnapshot();
 
     this.totalVolume *= 0.5;
     if (this.totalVolume <= VOLUME_EPSILON) {
-      this.clear();
+      this.clear({ recordSnapshot: false });
       return;
     }
 
@@ -650,7 +675,14 @@ export class SlabEngine {
     this.scheduleLoop();
   }
 
-  clear(): void {
+  clear(options: SlabClearOptions = {}): void {
+    const shouldRecord = options.recordSnapshot !== false && !options.clearHistory && !this.isEmpty();
+    if (shouldRecord) {
+      this.finalizePendingAnimations();
+      this.flushPendingStrokes();
+      this.pushSnapshot();
+    }
+
     this.cancelSwirlMix();
     this.cancelLoop();
     this.activeAnim = null;
@@ -668,9 +700,83 @@ export class SlabEngine {
     this.lastGpuHomogeneity = null;
     this.homogeneityDirty = false;
 
+    if (options.clearHistory) {
+      this.clearHistory();
+    }
+
     if (this.renderer) {
       this.renderer.clear();
       this.renderer.render();
+    }
+  }
+
+  /**
+   * Restores the most recent slab snapshot (captured before dropDab, tossHalf, or clear),
+   * preserving exact blended GPU/Canvas2D paint pixels and isBlended state.
+   */
+  undo(): boolean {
+    const snap = this.snapshots.pop();
+    if (!snap) return false;
+
+    this.cancelSwirlMix();
+    this.cancelLoop();
+    this.activeAnim = null;
+    this.pendingStrokes.length = 0;
+
+    if (this.renderer) {
+      if (!snap.rendererSnapshot) {
+        return false;
+      }
+      const restored = this.renderer.restoreSnapshot?.(snap.rendererSnapshot) ?? false;
+      snap.rendererSnapshot.dispose();
+      if (!restored) {
+        return false;
+      }
+    } else if (snap.rendererSnapshot) {
+      snap.rendererSnapshot.dispose();
+    }
+
+    this.dabs = snap.dabs.map((d) => ({
+      ...d,
+      rgb: [...d.rgb],
+      initialRgb: [...d.initialRgb],
+    }));
+    this.totalVolume = snap.totalVolume;
+    this.dabSequence = snap.dabSequence;
+    this.targetRgb = snap.targetRgb ? [...snap.targetRgb] : null;
+    this.knifeTipRgb = [...snap.knifeTipRgb];
+    this.blendProgress = snap.blendProgress;
+    this.blended = snap.blended;
+    this.hasUntouchedDab = snap.hasUntouchedDab;
+    this.lastRmsSpread = snap.lastRmsSpread;
+    this.lastP98Spread = snap.lastP98Spread;
+    this.lastGpuHomogeneity = snap.lastGpuHomogeneity
+      ? {
+          ...snap.lastGpuHomogeneity,
+          meanRgb: [...snap.lastGpuHomogeneity.meanRgb],
+        }
+      : null;
+    this.homogeneityDirty = snap.homogeneityDirty;
+
+    if (this.renderer) {
+      this.renderer.render();
+    }
+
+    return true;
+  }
+
+  canUndo(): boolean {
+    return this.snapshots.length > 0;
+  }
+
+  getSnapshotCount(): number {
+    return this.snapshots.length;
+  }
+
+  clearHistory(): void {
+    while (this.snapshots.length > 0) {
+      const snap = this.snapshots.pop();
+      snap?.rendererSnapshot?.dispose();
     }
   }
 
@@ -714,6 +820,7 @@ export class SlabEngine {
   }
 
   destroy(): void {
+    this.clearHistory();
     this.cancelSwirlMix();
     this.cancelLoop();
     this.activeAnim = null;
@@ -733,6 +840,40 @@ export class SlabEngine {
     this.dirty = false;
   }
 
+  private pushSnapshot(): void {
+    const rendererSnapshot = this.renderer?.captureSnapshot?.() ?? null;
+    const snap: SlabSnapshot = {
+      dabs: this.dabs.map((d) => ({
+        ...d,
+        rgb: [...d.rgb],
+        initialRgb: [...d.initialRgb],
+      })),
+      totalVolume: this.totalVolume,
+      dabSequence: this.dabSequence,
+      targetRgb: this.targetRgb ? [...this.targetRgb] : null,
+      knifeTipRgb: [...this.knifeTipRgb],
+      blendProgress: this.blendProgress,
+      blended: this.blended,
+      hasUntouchedDab: this.hasUntouchedDab,
+      lastRmsSpread: this.lastRmsSpread,
+      lastP98Spread: this.lastP98Spread,
+      lastGpuHomogeneity: this.lastGpuHomogeneity
+        ? {
+            ...this.lastGpuHomogeneity,
+            meanRgb: [...this.lastGpuHomogeneity.meanRgb],
+          }
+        : null,
+      homogeneityDirty: this.homogeneityDirty,
+      rendererSnapshot,
+    };
+
+    this.snapshots.push(snap);
+    while (this.snapshots.length > MAX_SLAB_SNAPSHOTS) {
+      const evicted = this.snapshots.shift();
+      evicted?.rendererSnapshot?.dispose();
+    }
+  }
+
   private evalSwirlPoint(
     t: number,
     cx: number,
@@ -740,11 +881,25 @@ export class SlabEngine {
     rx: number,
     ry: number,
   ): { x: number; y: number } {
-    // Sweeping figure-8 Lissajous curve with gentle inward spiral finish
-    const theta = t * Math.PI * 2 * 2.25;
-    const envelope = 1 - 0.32 * t * t;
-    const x = clamp(cx + Math.sin(theta) * rx * envelope, 0.08, 0.92);
-    const y = clamp(cy + Math.sin(theta * 2) * ry * 0.85 * envelope, 0.08, 0.92);
+    // Multi-pass precessing figure-8 transitioning smoothly into an inward spiral fold
+    const loops = 3.25;
+    const theta = t * Math.PI * 2 * loops;
+    const precess = t * Math.PI * 0.85;
+    const foldBlend = t * t * (3 - 2 * t);
+    const envelope = 1.0 - 0.56 * Math.pow(t, 1.65);
+
+    const fig8X = Math.sin(theta) * rx;
+    const fig8Y = Math.sin(theta * 2) * ry * 0.92;
+    const spiralX = Math.cos(theta) * rx * 0.92;
+    const spiralY = Math.sin(theta) * ry * 0.92;
+
+    const rawX = (fig8X * (1 - foldBlend * 0.65) + spiralX * (foldBlend * 0.65)) * envelope;
+    const rawY = (fig8Y * (1 - foldBlend * 0.65) + spiralY * (foldBlend * 0.65)) * envelope;
+
+    const cosP = Math.cos(precess);
+    const sinP = Math.sin(precess);
+    const x = clamp(cx + rawX * cosP - rawY * sinP, 0.08, 0.92);
+    const y = clamp(cy + rawX * sinP + rawY * cosP, 0.08, 0.92);
     return { x, y };
   }
 

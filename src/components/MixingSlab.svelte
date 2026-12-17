@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import {
+    computeKnifeOverlayGeometry,
     SlabEngine,
     type HandleToBladeOffset,
     type SwirlReplayFrame,
@@ -58,8 +59,6 @@
   // Rendered CSS size of knife-hero.webp (natural 505x512)
   const KNIFE_W = 104;
   const KNIFE_H = 105;
-  const KNIFE_GRIP_X_PCT = STUDIO_ASSET_ANCHORS.knifeHandleGrip.x * 100;
-  const KNIFE_GRIP_Y_PCT = STUDIO_ASSET_ANCHORS.knifeHandleGrip.y * 100;
   const TUBE_NOZZLE_X_PCT = STUDIO_ASSET_ANCHORS.tubeNozzleTip.x * 100;
   const TUBE_NOZZLE_Y_PCT = STUDIO_ASSET_ANCHORS.tubeNozzleTip.y * 100;
 
@@ -88,16 +87,15 @@
     const r = rect ?? containerEl?.getBoundingClientRect();
     const w = Math.max(180, r?.width ?? 360);
     const h = Math.max(180, r?.height ?? 360);
-    return {
-      dx:
-        ((STUDIO_ASSET_ANCHORS.knifeBladeTip.x - STUDIO_ASSET_ANCHORS.knifeHandleGrip.x) *
-          KNIFE_W) /
-        w,
-      dy:
-        ((STUDIO_ASSET_ANCHORS.knifeBladeTip.y - STUDIO_ASSET_ANCHORS.knifeHandleGrip.y) *
-          KNIFE_H) /
-        h,
-    };
+    return computeKnifeOverlayGeometry(
+      STUDIO_ASSET_ANCHORS.knifeHandleGrip,
+      STUDIO_ASSET_ANCHORS.knifeBladeTip,
+      KNIFE_W,
+      KNIFE_H,
+      w,
+      h,
+      handedness,
+    ).offset;
   }
 
   function clearParkTimer() {
@@ -287,24 +285,40 @@
     scheduleKnifePark();
   }
 
-  // Knife outer pivot (rotates around handle grip at 0,0) and inner anchor alignment
+  // Knife outer pivot (rotates around handle grip at 0,0) and mirrored inner anchor alignment
+  const knifeGeometry = $derived(
+    computeKnifeOverlayGeometry(
+      STUDIO_ASSET_ANCHORS.knifeHandleGrip,
+      STUDIO_ASSET_ANCHORS.knifeBladeTip,
+      KNIFE_W,
+      KNIFE_H,
+      360,
+      360,
+      handedness,
+    ),
+  );
+
   const knifeOuterTransform = $derived(() => {
     const scale = displayKnifeActive ? 1.0 : 0.96;
     return `rotate(${displayKnifeTilt.toFixed(1)}deg) scale(${scale})`;
   });
 
-  const knifeInnerTransform = $derived(() => {
-    const flip = handedness === 'left' ? -1 : 1;
-    return `scaleX(${flip}) translate(${(-KNIFE_GRIP_X_PCT).toFixed(2)}%, ${(-KNIFE_GRIP_Y_PCT).toFixed(2)}%)`;
+  const knifeTranslateTransform = $derived(() => {
+    return `translate(${knifeGeometry.translateXPct.toFixed(2)}%, ${knifeGeometry.translateYPct.toFixed(2)}%)`;
   });
+
+  function preventContextMenu(ev: MouseEvent) {
+    ev.preventDefault();
+  }
 </script>
 
 <div
   bind:this={containerEl}
   role="application"
   aria-label="Paint mixing slab"
-  class="relative flex-1 min-h-0 w-full overflow-hidden rounded-b-[20px]"
-  style="background-color: var(--island-slab); touch-action: none; overscroll-behavior: none;"
+  class="relative flex-1 min-h-0 w-full overflow-hidden rounded-b-[20px] select-none"
+  style="background-color: var(--island-slab); touch-action: none; overscroll-behavior: none; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
+  oncontextmenu={preventContextMenu}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerEnd}
@@ -372,8 +386,9 @@
               alt=""
               data-tube-tip="true"
               class="block h-[88px] w-[88px] max-w-none select-none object-contain drop-shadow-[0_6px_9px_rgba(0,0,0,0.26)]"
-              style="transform: translate({(-TUBE_NOZZLE_X_PCT).toFixed(2)}%, {(-TUBE_NOZZLE_Y_PCT).toFixed(2)}%);"
+              style="transform: translate({(-TUBE_NOZZLE_X_PCT).toFixed(2)}%, {(-TUBE_NOZZLE_Y_PCT).toFixed(2)}%); -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
               draggable="false"
+              oncontextmenu={preventContextMenu}
             />
           </div>
         </div>
@@ -406,9 +421,9 @@
     <div
       class="pointer-events-none absolute z-10 will-change-transform"
       data-knife-parked={!replayHandlePose && knifeParked ? 'true' : 'false'}
-      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeActive ? 1 : 0.94}; transform: {knifeOuterTransform()}; transition: {!replayHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 200ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
+      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeActive ? 1 : 0.94}; transform-origin: 0 0; transform: {knifeOuterTransform()}; transition: {!replayHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 200ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
     >
-      <div style="transform: {knifeInnerTransform()};">
+      <div style="transform: {knifeTranslateTransform()};">
         <img
           src={STUDIO_ASSETS.knife}
           alt=""
@@ -416,8 +431,9 @@
           width={KNIFE_W}
           height={KNIFE_H}
           class="block max-w-none select-none object-contain {displayKnifeActive ? 'drop-shadow-[0_8px_12px_rgba(0,0,0,0.28)]' : 'drop-shadow-[0_3px_5px_rgba(0,0,0,0.22)]'}"
-          style="width: {KNIFE_W}px; height: {KNIFE_H}px;"
+          style="width: {KNIFE_W}px; height: {KNIFE_H}px; transform: scaleX({knifeGeometry.scaleX}); -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
           draggable="false"
+          oncontextmenu={preventContextMenu}
         />
       </div>
     </div>

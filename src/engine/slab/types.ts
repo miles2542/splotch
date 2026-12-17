@@ -11,6 +11,51 @@ export interface HandleToBladeOffset {
   readonly dy: number;
 }
 
+export interface KnifeAnchorPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface KnifeOverlayGeometry {
+  readonly handedness: SlabHandedness;
+  /** Horizontal mirror scale applied to the sprite image (+1 right, -1 left). */
+  readonly scaleX: 1 | -1;
+  /** Handle grip anchor in rendered (post-mirror) sprite space (0..1). */
+  readonly renderedHandleGrip: KnifeAnchorPoint;
+  /** Blade tip anchor in rendered (post-mirror) sprite space (0..1). */
+  readonly renderedBladeTip: KnifeAnchorPoint;
+  /** Inner wrapper translation (%) placing renderedHandleGrip directly at (0, 0). */
+  readonly translateXPct: number;
+  readonly translateYPct: number;
+  /** Handle-to-blade normalized offset (right-handed sign convention for resolveBladeTipFromHandle). */
+  readonly offset: HandleToBladeOffset;
+}
+
+export interface KnifeSpriteProjection {
+  readonly handlePixelX: number;
+  readonly handlePixelY: number;
+  readonly bladePixelX: number;
+  readonly bladePixelY: number;
+  readonly handleNormX: number;
+  readonly handleNormY: number;
+  readonly bladeNormX: number;
+  readonly bladeNormY: number;
+}
+
+export interface SlabClearOptions {
+  /** Whether to push a pre-clear snapshot onto the undo stack (default true when non-empty). */
+  readonly recordSnapshot?: boolean;
+  /** Whether to wipe the entire undo snapshot stack (e.g. starting a new round). */
+  readonly clearHistory?: boolean;
+}
+
+export interface SlabRendererSnapshot {
+  readonly backend: Exclude<SlabBackend, 'headless'>;
+  readonly width: number;
+  readonly height: number;
+  readonly dispose: () => void;
+}
+
 export interface ResolvedBladePose {
   readonly bladeX: number;
   readonly bladeY: number;
@@ -103,6 +148,10 @@ export interface SlabRenderer {
    * Must NEVER be invoked on every pointermove; call only on pointerup or throttled rAF.
    */
   sampleColorHomogeneity?(): ColorHomogeneityStats | null;
+  /** Captures an immutable snapshot of the current painted slab buffers for instant undo. */
+  captureSnapshot?(): SlabRendererSnapshot | null;
+  /** Restores a previously captured slab buffer snapshot. Returns true on success. */
+  restoreSnapshot?(snapshot: SlabRendererSnapshot): boolean;
   clear(): void;
   render(): void;
   destroy(): void;

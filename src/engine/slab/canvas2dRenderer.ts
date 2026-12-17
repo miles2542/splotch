@@ -5,7 +5,13 @@ import type {
   KnifeStrokeParams,
   ReadonlyRgbTuple,
   SlabRenderer,
+  SlabRendererSnapshot,
 } from './types';
+
+interface Canvas2DSnapshot extends SlabRendererSnapshot {
+  readonly backend: 'canvas2d';
+  canvas: HTMLCanvasElement | null;
+}
 
 const SAMPLE_SIZE = 32;
 
@@ -249,6 +255,45 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     this.sampleCtx.drawImage(this.paintCanvas, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
     const img = this.sampleCtx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
     return computeHomogeneityFromRgba(img.data, 160);
+  }
+
+  captureSnapshot(): SlabRendererSnapshot | null {
+    if (!this.paintCanvas || this.width <= 0 || this.height <= 0) return null;
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return null;
+    }
+    const copy = document.createElement('canvas');
+    copy.width = this.paintCanvas.width;
+    copy.height = this.paintCanvas.height;
+    const copyCtx = copy.getContext('2d');
+    if (!copyCtx) return null;
+    copyCtx.drawImage(this.paintCanvas, 0, 0);
+
+    const snap: Canvas2DSnapshot = {
+      backend: 'canvas2d',
+      width: copy.width,
+      height: copy.height,
+      canvas: copy,
+      dispose: () => {
+        if (snap.canvas) {
+          snap.canvas.width = 0;
+          snap.canvas.height = 0;
+          snap.canvas = null;
+        }
+      },
+    };
+    return snap;
+  }
+
+  restoreSnapshot(snapshot: SlabRendererSnapshot): boolean {
+    if (snapshot.backend !== 'canvas2d' || !this.paintCtx || !this.paintCanvas) return false;
+    const snap = snapshot as Canvas2DSnapshot;
+    if (!snap.canvas) return false;
+
+    this.activeCutProgress = null;
+    this.paintCtx.clearRect(0, 0, this.width, this.height);
+    this.paintCtx.drawImage(snap.canvas, 0, 0, this.width, this.height);
+    return true;
   }
 
   clear(): void {

@@ -5,7 +5,16 @@ import type {
   KnifeStrokeParams,
   ReadonlyRgbTuple,
   SlabRenderer,
+  SlabRendererSnapshot,
 } from './types';
+
+interface WebGLSnapshot extends SlabRendererSnapshot {
+  readonly backend: 'webgl2';
+  readonly epoch: number;
+  readonly halfFloat: boolean;
+  colorTex: WebGLTexture | null;
+  heightTex: WebGLTexture | null;
+}
 
 const HOMOGENEITY_SAMPLE_SIZE = 32;
 const CLEAR_COLOR_ZERO = new Float32Array([0, 0, 0, 0]);
@@ -200,7 +209,9 @@ void main() {
   }
 
   float carry = bladeMask * clamp(0.76 * uPressure, 0.45, 0.90) * step(0.02, advColor.a);
-  float nextAlpha = max(currColor.a, advColor.a * bladeMask * 0.94);
+  // Organic feathered spread when pulling paint outward along the knife edge
+  float pullFeather = smoothstep(0.0, 0.52, bladeMask) * (0.86 + 0.14 * fbm2(vUv * 8.5 + vec2(along * 3.0, perpNorm * 2.0)));
+  float nextAlpha = max(currColor.a, advColor.a * pullFeather * 0.95);
   vec3 smearedRgb = currColor.a < 0.02
     ? smoothAdvRgb
     : mix(currColor.rgb, smoothAdvRgb, carry);
@@ -212,32 +223,46 @@ void main() {
     smearedRgb = mix(smearedRgb, uTargetColor, pull);
   }
 
-  // Creamy impasto heightfield: smooth steel blade dish + rolled lateral paint berms (ZERO corduroy)
-  float hL = texture(uHeightTex, clamp(sampleUv - vec2(uTexelSize.x * 1.3, 0.0), 0.001, 0.999)).r;
-  float hR = texture(uHeightTex, clamp(sampleUv + vec2(uTexelSize.x * 1.3, 0.0), 0.001, 0.999)).r;
-  float hD = texture(uHeightTex, clamp(sampleUv - vec2(0.0, uTexelSize.y * 1.3), 0.001, 0.999)).r;
-  float hU = texture(uHeightTex, clamp(sampleUv + vec2(0.0, uTexelSize.y * 1.3), 0.001, 0.999)).r;
-  float relaxedAdvH = (advHeight.r * 2.0 + hL + hR + hD + hU) / 6.0;
+  // Creamy impasto heightfield: 8-tap height diffusion eliminates razor-sharp trough walls
+  vec2 hStep = uTexelSize * 1.65;
+  float hL  = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x,  0.0),     0.001, 0.999)).r;
+  float hR  = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x,  0.0),     0.001, 0.999)).r;
+  float hD  = texture(uHeightTex, clamp(sampleUv + vec2( 0.0,     -hStep.y), 0.001, 0.999)).r;
+  float hU  = texture(uHeightTex, clamp(sampleUv + vec2( 0.0,      hStep.y), 0.001, 0.999)).r;
+  float hDL = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x, -hStep.y), 0.001, 0.999)).r;
+  float hDR = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x, -hStep.y), 0.001, 0.999)).r;
+  float hUL = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x,  hStep.y), 0.001, 0.999)).r;
+  float hUR = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x,  hStep.y), 0.001, 0.999)).r;
+  float relaxedAdvH = (advHeight.r * 2.0 + (hL + hR + hD + hU) * 1.0 + (hDL + hDR + hUL + hUR) * 0.75) / 9.0;
 
-  float carvedH = mix(currHeight.r, relaxedAdvH, carry * 0.82);
+  // Local 4-tap relaxation around current texel softens any pre-existing sharp walls in the footprint
+  float cL = texture(uHeightTex, clamp(vUv + vec2(-hStep.x, 0.0), 0.001, 0.999)).r;
+  float cR = texture(uHeightTex, clamp(vUv + vec2( hStep.x, 0.0), 0.001, 0.999)).r;
+  float cD = texture(uHeightTex, clamp(vUv + vec2( 0.0, -hStep.y), 0.001, 0.999)).r;
+  float cU = texture(uHeightTex, clamp(vUv + vec2( 0.0,  hStep.y), 0.001, 0.999)).r;
+  float localRelaxH = (currHeight.r * 2.0 + cL + cR + cD + cU) / 6.0;
+
+  float baseH = mix(currHeight.r, localRelaxH, bladeMask * 0.42);
+  float carvedH = mix(baseH, relaxedAdvH, carry * 0.78);
   float paintPresence = smoothstep(0.02, 0.24, nextAlpha);
 
-  // Broad, smooth concave blade pass with a single gentle organic undulation
-  float bladeDish = 0.84 + 0.14 * clamp(perpNorm * perpNorm, 0.0, 1.0);
-  float broadWave = sin(perpNorm * 2.4 + fbm2(vUv * 5.2) * 2.0) * 0.045;
-  float targetKnifeH = clamp(carvedH * (bladeDish + broadWave), 0.16, 1.20);
+  // Broad, smooth concave blade pass with gentle buttery undulation
+  float bladeDish = 0.91 + 0.07 * clamp(perpNorm * perpNorm, 0.0, 1.0);
+  float broadWave = sin(perpNorm * 2.0 + fbm2(vUv * 4.2) * 1.8) * 0.024;
+  float targetKnifeH = clamp(carvedH * (bladeDish + broadWave), 0.20, 1.12);
 
-  // Thick glossy rolled paint lips pushed up along both lateral edges of the steel blade
-  float edgeBerm = exp(-pow((abs(perpNorm) - 0.88) / 0.24, 2.0)) * endFade;
-  float nextH = mix(carvedH, targetKnifeH, bladeMask * 0.48 * paintPresence);
-  nextH += edgeBerm * 0.20 * paintPresence;
+  // Soft, broad rolled paint berms capped by existing height so repeated drags stay velvety
+  float edgeBerm = exp(-pow((abs(perpNorm) - 0.86) / 0.38, 2.0)) * endFade;
+  float bermHeadroom = clamp(1.08 - carvedH, 0.0, 1.0);
+  float nextH = mix(carvedH, targetKnifeH, bladeMask * 0.38 * paintPresence);
+  nextH += edgeBerm * 0.075 * bermHeadroom * paintPresence;
 
-  float nextMicro = mix(currHeight.g, 0.5 + 0.16 * broadWave, bladeMask * 0.45 * paintPresence);
+  float nextMicro = mix(currHeight.g, 0.5 + 0.08 * broadWave, bladeMask * 0.40 * paintPresence);
   float nextStir = clamp(max(currHeight.b, advHeight.b * 0.92) + bladeMask * 0.16 * paintPresence, 0.0, 1.0);
   float nextWet = max(currHeight.a, bladeMask * paintPresence);
 
   outColor = vec4(smearedRgb, clamp(nextAlpha, 0.0, 1.0));
-  outHeight = vec4(clamp(nextH, 0.0, 1.4), clamp(nextMicro, 0.0, 1.0), nextStir, clamp(nextWet, 0.0, 1.0));
+  outHeight = vec4(clamp(nextH, 0.0, 1.35), clamp(nextMicro, 0.0, 1.0), nextStir, clamp(nextWet, 0.0, 1.0));
 }
 `;
 
@@ -381,8 +406,8 @@ vec4 shadePaintAt(vec2 uv) {
     return vec4(0.0);
   }
 
-  // Smooth 3x3 Sobel normal reconstruction for creamy curved specular ridges
-  vec2 t = uTexelSize * 1.45;
+  // Wider 3x3 Sobel normal reconstruction filters out high-frequency texel spikes
+  vec2 t = uTexelSize * 2.15;
   float tl = heightAt(uv + vec2(-t.x,  t.y));
   float tc = heightAt(uv + vec2( 0.0,  t.y));
   float tr = heightAt(uv + vec2( t.x,  t.y));
@@ -395,7 +420,10 @@ vec4 shadePaintAt(vec2 uv) {
   float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
   float gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);
 
-  vec2 grad = vec2(gx, gy) * 2.15;
+  // Smooth C1 gradient compression keeps ridges velvety instead of sharp glassy slashes
+  vec2 rawGrad = vec2(gx, gy) * 1.55;
+  float rawGradLen = length(rawGrad);
+  vec2 grad = rawGrad / (1.0 + rawGradLen * 0.95);
   vec3 N = normalize(vec3(-grad.x, -grad.y, 1.0));
 
   // STRICTLY NEUTRAL STUDIO LIGHTING (achromatic white key light, zero hue/chroma shift):
@@ -405,15 +433,15 @@ vec4 shadePaintAt(vec2 uv) {
   const vec3 H = normalize(L + V);
 
   float slopeDelta = dot(N, L) - L.z;
-  float diffuseFactor = clamp(1.0 + slopeDelta * 0.54, 0.76, 1.22);
+  float diffuseFactor = clamp(1.0 + slopeDelta * 0.46, 0.80, 1.18);
 
   float slopeMag = length(grad);
-  float slopeGate = smoothstep(0.025, 0.18, slopeMag);
+  float slopeGate = smoothstep(0.03, 0.20, slopeMag);
   float ndh = max(dot(N, H), 0.0);
-  float tightSpec = max(0.0, pow(ndh, 52.0) - pow(H.z, 52.0));
-  float broadSheen = max(0.0, pow(ndh, 14.0) - pow(H.z, 14.0));
+  float creamySpec = max(0.0, pow(ndh, 32.0) - pow(H.z, 32.0));
+  float velvetSheen = max(0.0, pow(ndh, 10.0) - pow(H.z, 10.0));
   float wet = clamp(h.a, 0.0, 1.0);
-  float spec = (tightSpec * 0.38 + broadSheen * 0.09) * slopeGate * wet;
+  float spec = (creamySpec * 0.17 + velvetSheen * 0.055) * slopeGate * wet;
 
   // Subtle perimeter ambient occlusion along thick paint edges (identically 1.0 on flat interior)
   float avgAlpha = (
@@ -423,7 +451,7 @@ vec4 shadePaintAt(vec2 uv) {
     texture(uColorTex, uv + vec2( 0.0, t.y)).a
   ) * 0.25;
   float rim = clamp(c.a - avgAlpha, 0.0, 1.0);
-  float edgeAO = 1.0 - smoothstep(0.08, 0.45, rim) * 0.13;
+  float edgeAO = 1.0 - smoothstep(0.08, 0.45, rim) * 0.12;
 
   vec3 linBase = srgbToLinear(clamp(c.rgb, 0.0, 1.0));
   vec3 litLin = linBase * (diffuseFactor * edgeAO) + vec3(spec);
@@ -630,6 +658,8 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
   private downsampleFbo: WebGLFramebuffer | null = null;
   private downsampleTex: WebGLTexture | null = null;
+  private snapshotFbo: WebGLFramebuffer | null = null;
+  private contextEpoch = 0;
   private readonly downsamplePixels = new Uint8Array(
     HOMOGENEITY_SAMPLE_SIZE * HOMOGENEITY_SAMPLE_SIZE * 4,
   );
@@ -648,6 +678,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
   private readonly onContextRestored = (): void => {
     this.contextLost = false;
+    this.contextEpoch += 1;
     if (!this.destroyed) {
       this.initResources();
       this.allocateBuffers(this.canvasW, this.canvasH);
@@ -798,6 +829,8 @@ export class WebGLSlabRenderer implements SlabRenderer {
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
+
+    this.snapshotFbo = gl.createFramebuffer();
   }
 
   private disposeBuffers(): void {
@@ -1112,6 +1145,129 @@ export class WebGLSlabRenderer implements SlabRenderer {
     return computeHomogeneityFromRgba(this.downsamplePixels, 160);
   }
 
+  captureSnapshot(): SlabRendererSnapshot | null {
+    if (!this.buffers || !this.snapshotFbo || this.contextLost || this.destroyed) {
+      return null;
+    }
+
+    const gl = this.gl;
+    const { width, height, halfFloat } = this.buffers;
+    const linear = halfFloat ? this.supportsHalfFloatLinear : true;
+
+    let colorTex: WebGLTexture | null = null;
+    let heightTex: WebGLTexture | null = null;
+    try {
+      colorTex = createSimTexture(gl, width, height, halfFloat, linear);
+      heightTex = createSimTexture(gl, width, height, halfFloat, linear);
+    } catch {
+      if (colorTex) gl.deleteTexture(colorTex);
+      if (heightTex) gl.deleteTexture(heightTex);
+      return null;
+    }
+
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.buffers.fbo[this.readIdx]);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.snapshotFbo);
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, heightTex, 0);
+
+    if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.deleteTexture(colorTex);
+      gl.deleteTexture(heightTex);
+      return null;
+    }
+
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+
+    gl.readBuffer(gl.COLOR_ATTACHMENT1);
+    gl.drawBuffers([gl.NONE, gl.COLOR_ATTACHMENT1]);
+    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+
+    const epoch = this.contextEpoch;
+    const snap: WebGLSnapshot = {
+      backend: 'webgl2',
+      width,
+      height,
+      epoch,
+      halfFloat,
+      colorTex,
+      heightTex,
+      dispose: () => {
+        if (!this.destroyed && !this.contextLost && this.contextEpoch === epoch) {
+          if (snap.colorTex) gl.deleteTexture(snap.colorTex);
+          if (snap.heightTex) gl.deleteTexture(snap.heightTex);
+        }
+        snap.colorTex = null;
+        snap.heightTex = null;
+      },
+    };
+    return snap;
+  }
+
+  restoreSnapshot(snapshot: SlabRendererSnapshot): boolean {
+    if (
+      snapshot.backend !== 'webgl2' ||
+      !this.buffers ||
+      !this.snapshotFbo ||
+      this.contextLost ||
+      this.destroyed
+    ) {
+      return false;
+    }
+
+    const snap = snapshot as WebGLSnapshot;
+    if (snap.epoch !== this.contextEpoch || !snap.colorTex || !snap.heightTex) {
+      return false;
+    }
+
+    const gl = this.gl;
+    const dstW = this.buffers.width;
+    const dstH = this.buffers.height;
+    const sameSize = snap.width === dstW && snap.height === dstH;
+    const filter =
+      sameSize || (snap.halfFloat && !this.supportsHalfFloatLinear) ? gl.NEAREST : gl.LINEAR;
+
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.snapshotFbo);
+    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, snap.colorTex, 0);
+    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, snap.heightTex, 0);
+
+    if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      return false;
+    }
+
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.buffers.fbo[this.readIdx]);
+
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.blitFramebuffer(0, 0, snap.width, snap.height, 0, 0, dstW, dstH, gl.COLOR_BUFFER_BIT, filter);
+
+    gl.readBuffer(gl.COLOR_ATTACHMENT1);
+    gl.drawBuffers([gl.NONE, gl.COLOR_ATTACHMENT1]);
+    gl.blitFramebuffer(0, 0, snap.width, snap.height, 0, 0, dstW, dstH, gl.COLOR_BUFFER_BIT, filter);
+
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+
+    this.activeCutProgress = -1;
+    return true;
+  }
+
   clear(): void {
     this.activeCutProgress = -1;
     this.clearSimBuffers();
@@ -1156,6 +1312,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.disposeBuffers();
     if (this.downsampleFbo) gl.deleteFramebuffer(this.downsampleFbo);
     if (this.downsampleTex) gl.deleteTexture(this.downsampleTex);
+    if (this.snapshotFbo) gl.deleteFramebuffer(this.snapshotFbo);
     if (this.dabProg) gl.deleteProgram(this.dabProg);
     if (this.strokeProg) gl.deleteProgram(this.strokeProg);
     if (this.tossCommitProg) gl.deleteProgram(this.tossCommitProg);
@@ -1166,6 +1323,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
     this.downsampleFbo = null;
     this.downsampleTex = null;
+    this.snapshotFbo = null;
     this.dabProg = null;
     this.strokeProg = null;
     this.tossCommitProg = null;

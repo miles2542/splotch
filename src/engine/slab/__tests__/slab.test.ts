@@ -11,11 +11,15 @@ import {
 } from '../../color';
 import {
   computeHomogeneityFromRgba,
+  computeKnifeOverlayGeometry,
   DAB_BOUND_MAX,
   DAB_BOUND_MIN,
   DEFAULT_HANDLE_TO_BLADE_OFFSET,
+  DEFAULT_SWIRL_DURATION_MS,
   evaluateNeutralStudioLighting,
   MAX_SLAB_DPR,
+  MAX_SLAB_SNAPSHOTS,
+  projectKnifeSpriteToSlab,
   resolveBladeTipFromHandle,
   SlabEngine,
   type RgbTuple,
@@ -372,5 +376,157 @@ describe('SlabEngine', () => {
     expect(engine.isBlended()).toBe(false);
     expect(engine.getKnifeTipColor()).toEqual([0, 0, 0]);
     expect(engine.isEmpty()).toBe(true);
+  });
+
+  it('aligns palette knife handle grip and blade tip exactly for both right-handed and left-handed modes', () => {
+    const handleGrip = { x: 0.7553, y: 0.7564 };
+    const bladeTip = { x: 0.0338, y: 0.0338 };
+    const spriteW = 104;
+    const spriteH = 105;
+    const slabW = 360;
+    const slabH = 420;
+
+    for (const handedness of ['right', 'left'] as const) {
+      const geom = computeKnifeOverlayGeometry(
+        handleGrip,
+        bladeTip,
+        spriteW,
+        spriteH,
+        slabW,
+        slabH,
+        handedness,
+      );
+
+      expect(geom.scaleX).toBe(handedness === 'left' ? -1 : 1);
+      expect(geom.renderedHandleGrip.x).toBeCloseTo(
+        handedness === 'left' ? 1 - handleGrip.x : handleGrip.x,
+        6,
+      );
+      expect(geom.renderedBladeTip.x).toBeCloseTo(
+        handedness === 'left' ? 1 - bladeTip.x : bladeTip.x,
+        6,
+      );
+
+      const pointerX = handedness === 'left' ? 0.35 : 0.65;
+      const pointerY = 0.68;
+      const proj = projectKnifeSpriteToSlab(
+        pointerX,
+        pointerY,
+        handleGrip,
+        bladeTip,
+        spriteW,
+        spriteH,
+        slabW,
+        slabH,
+        handedness,
+      );
+      const pose = resolveBladeTipFromHandle(pointerX, pointerY, handedness, geom.offset);
+
+      // Rendered wooden handle grip must land directly under the touch pointer
+      expect(proj.handlePixelX).toBeCloseTo(pointerX * slabW, 5);
+      expect(proj.handlePixelY).toBeCloseTo(pointerY * slabH, 5);
+      expect(proj.handleNormX).toBeCloseTo(pose.handleX, 6);
+      expect(proj.handleNormY).toBeCloseTo(pose.handleY, 6);
+
+      // Rendered steel blade tip must land directly on the active mixing contact point
+      expect(proj.bladeNormX).toBeCloseTo(pose.bladeX, 6);
+      expect(proj.bladeNormY).toBeCloseTo(pose.bladeY, 6);
+      expect(proj.bladePixelX).toBeCloseTo(pose.bladeX * slabW, 5);
+      expect(proj.bladePixelY).toBeCloseTo(pose.bladeY * slabH, 5);
+
+      if (handedness === 'left') {
+        expect(proj.bladePixelX).toBeGreaterThan(proj.handlePixelX);
+      } else {
+        expect(proj.bladePixelX).toBeLessThan(proj.handlePixelX);
+      }
+      expect(proj.bladePixelY).toBeLessThan(proj.handlePixelY);
+    }
+  });
+
+  it('keeps steep impasto gradients velvety on dark paint while preserving flat-puddle sRGB identity', () => {
+    const darkPaint: RgbTuple = [48, 52, 58];
+    expect(evaluateNeutralStudioLighting(darkPaint, 0, 0, 1, 0)).toEqual(darkPaint);
+
+    // Even an extreme slope must stay softly lit rather than spiking into harsh plastic white glare
+    const steepLit = evaluateNeutralStudioLighting(darkPaint, 3.0, -3.0, 1, 0);
+    expect(Math.max(...steepLit)).toBeLessThan(155);
+    expect(steepLit[2]).toBeGreaterThanOrEqual(steepLit[0]);
+  });
+
+  it('restores exact pre-toss blended state via snapshot undo after tossHalf and clear', () => {
+    const engine = new SlabEngine();
+    engine.mount(createHeadlessCanvas(), { autoResize: false });
+
+    const pigments: RgbTuple[] = [
+      hexToSRGB(PIGMENT_BY_ID.titanium_white.hex),
+      hexToSRGB(PIGMENT_BY_ID.mars_black.hex),
+      hexToSRGB(PIGMENT_BY_ID.yellow_ochre.hex),
+      hexToSRGB(PIGMENT_BY_ID.cadmium_red.hex),
+      hexToSRGB(PIGMENT_BY_ID.quin_magenta.hex),
+      hexToSRGB(PIGMENT_BY_ID.phthalo_blue.hex),
+    ];
+    const targetRgb: RgbTuple = [96, 88, 102];
+    engine.setTargetColor(targetRgb);
+
+    for (const rgb of pigments) {
+      engine.dropDab(rgb);
+    }
+    expect(engine.getDabCount()).toBe(6);
+    expect(engine.getVolume()).toBe(6);
+    expect(engine.isBlended()).toBe(false);
+
+    // Blend all 6 dabs thoroughly
+    engine.smoothFinishBlend();
+    expect(engine.isBlended()).toBe(true);
+    const preTossProgress = engine.getBlendProgress();
+    const preTossTip = engine.getKnifeTipColor();
+
+    // Toss half, then undo -> must restore the blended 6-dab slab (NOT unmixed dabs)
+    engine.tossHalf();
+    expect(engine.getVolume()).toBeCloseTo(3, 6);
+
+    expect(engine.undo()).toBe(true);
+    expect(engine.getVolume()).toBeCloseTo(6, 6);
+    expect(engine.getDabCount()).toBe(6);
+    expect(engine.isBlended()).toBe(true);
+    expect(engine.getBlendProgress()).toBeCloseTo(preTossProgress, 6);
+    expect(engine.getKnifeTipColor()).toEqual(preTossTip);
+
+    // Clear, then undo -> restores pre-clear blended slab
+    engine.clear();
+    expect(engine.isEmpty()).toBe(true);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getVolume()).toBeCloseTo(6, 6);
+    expect(engine.isBlended()).toBe(true);
+
+    // Snapshot stack caps cleanly at MAX_SLAB_SNAPSHOTS (12)
+    engine.clear({ recordSnapshot: false, clearHistory: true });
+    expect(engine.getSnapshotCount()).toBe(0);
+    for (let i = 0; i < MAX_SLAB_SNAPSHOTS + 4; i++) {
+      engine.dropDab(pigments[i % pigments.length]);
+    }
+    expect(engine.getSnapshotCount()).toBe(MAX_SLAB_SNAPSHOTS);
+  });
+
+  it('uses a 2100ms default duration and multi-pass swirl coverage in animateSwirlMix', async () => {
+    expect(DEFAULT_SWIRL_DURATION_MS).toBe(2100);
+
+    const engine = new SlabEngine();
+    engine.mount(createHeadlessCanvas(), { autoResize: false });
+    const target: RgbTuple = [62, 118, 92];
+    engine.setTargetColor(target);
+
+    engine.dropDab(hexToSRGB(PIGMENT_BY_ID.hansa_yellow.hex), 0.36, 0.36);
+    engine.dropDab(hexToSRGB(PIGMENT_BY_ID.phthalo_blue.hex), 0.64, 0.36);
+    engine.dropDab(hexToSRGB(PIGMENT_BY_ID.yellow_ochre.hex), 0.36, 0.64);
+    engine.dropDab(hexToSRGB(PIGMENT_BY_ID.mars_black.hex), 0.64, 0.64);
+
+    const frames: SwirlReplayFrame[] = [];
+    await engine.animateSwirlMix(undefined, (f) => frames.push(f));
+
+    expect(frames.length).toBeGreaterThanOrEqual(40);
+    expect(engine.isBlended()).toBe(true);
+    expect(engine.getBlendProgress()).toBe(1);
+    expect(engine.getKnifeTipColor()).toEqual(target);
   });
 });
