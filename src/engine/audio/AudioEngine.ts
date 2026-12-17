@@ -51,7 +51,18 @@ function getDefaultStorage(): StorageLike | null {
 function getDefaultVibrate(): ((pattern: HapticPattern) => boolean) | null {
   if (typeof navigator === 'undefined') return null;
   if (typeof navigator.vibrate !== 'function') return null;
-  return (pattern: HapticPattern) => navigator.vibrate(pattern);
+  return (pattern: HapticPattern) => {
+    const nav = navigator as Navigator & {
+      userActivation?: { hasBeenActive?: boolean };
+    };
+    if (nav.userActivation && nav.userActivation.hasBeenActive === false) {
+      return false;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return false;
+    }
+    return navigator.vibrate(pattern);
+  };
 }
 
 function configureIosAudioSession(): void {
@@ -89,8 +100,11 @@ export class AudioEngine {
   private lifecycleAttached = false;
   private readonly onVisibilityChange = (): void => {
     if (this._destroyed || !this.ctx) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    if (typeof document === 'undefined') return;
+    if (document.visibilityState === 'visible') {
       this.resumeIfNeeded();
+    } else {
+      this.knifeScrape?.stop();
     }
   };
   private readonly onUserGesture = (): void => {
@@ -176,7 +190,7 @@ export class AudioEngine {
       this.compressor.threshold.value = -10;
       this.compressor.knee.value = 18;
       this.compressor.ratio.value = 4;
-      this.compressor.attack.value = 0.005;
+      this.compressor.attack.value = 0.003;
       this.compressor.release.value = 0.12;
 
       this.masterGain.connect(this.compressor);
@@ -367,6 +381,7 @@ export class AudioEngine {
     if (!this.ctx) {
       return this.unlock();
     }
+    if ((this.ctx.state as string) === 'closed') return false;
     this.resumeIfNeeded();
     return this.masterGain !== null && this.pinkNoiseBuffer !== null;
   }
@@ -386,6 +401,13 @@ export class AudioEngine {
       const source = ctx.createBufferSource();
       source.buffer = silentBuffer;
       source.connect(ctx.destination);
+      source.onended = () => {
+        try {
+          source.disconnect();
+        } catch {
+          // Ignore disconnect errors on closed contexts.
+        }
+      };
       source.start(0);
     } catch {
       // Ignore in restricted environments
@@ -417,23 +439,39 @@ export class AudioEngine {
       gainScale = slice.gain ?? 1;
     }
 
-    if (!buffer) return false;
+    if (!buffer || buffer.duration <= 0) return false;
+
+    const safeStart = Math.max(0, startSec);
+    if (safeStart >= buffer.duration) return false;
+    const safeDuration =
+      durationSec !== undefined
+        ? Math.max(0, Math.min(durationSec, buffer.duration - safeStart))
+        : undefined;
+    if (safeDuration !== undefined && safeDuration <= 0) return false;
 
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
-    source.playbackRate.value = playbackRate;
+    source.playbackRate.value = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
 
     const gainNode = this.ctx.createGain();
-    gainNode.gain.value = gainScale;
+    gainNode.gain.value = Number.isFinite(gainScale) ? Math.max(0, gainScale) : 1;
 
     source.connect(gainNode);
     gainNode.connect(this.masterGain);
+    source.onended = () => {
+      try {
+        source.disconnect();
+        gainNode.disconnect();
+      } catch {
+        // Ignore disconnect errors after destroy.
+      }
+    };
 
     const now = this.ctx.currentTime;
-    if (durationSec !== undefined) {
-      source.start(now, startSec, durationSec);
+    if (safeDuration !== undefined) {
+      source.start(now, safeStart, safeDuration);
     } else {
-      source.start(now, startSec);
+      source.start(now, safeStart);
     }
     return true;
   }
@@ -452,6 +490,7 @@ export class AudioEngine {
     this.lifecycleAttached = true;
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     document.addEventListener('pointerdown', this.onUserGesture, { passive: true });
+    document.addEventListener('touchstart', this.onUserGesture, { passive: true });
   }
 
   private detachLifecycleListeners(): void {
@@ -459,6 +498,7 @@ export class AudioEngine {
     this.lifecycleAttached = false;
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     document.removeEventListener('pointerdown', this.onUserGesture);
+    document.removeEventListener('touchstart', this.onUserGesture);
   }
 
   private readPersistedMuted(): boolean | null {

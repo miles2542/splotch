@@ -77,17 +77,25 @@ function resolveAmounts(
 
 /**
  * Canonical Kubelka-Munk pigment mix via spectral.js.
- * Returns null when no pigment has volume > VOLUME_EPSILON.
+ * Returns null when total volume <= VOLUME_EPSILON (consistent with isEmptyMix).
  */
 export function mixPigments(
   input: PigmentMix | Partial<PigmentAmounts>,
 ): spectral.Color | null {
   const amounts = resolveAmounts(input);
+  let total = 0;
+  for (let i = 0; i < PIGMENT_COUNT; i++) {
+    const amt = amounts[PIGMENT_IDS[i]] ?? 0;
+    if (Number.isFinite(amt) && amt > 0) total += amt;
+  }
+  if (total <= VOLUME_EPSILON) return null;
+
+  const minAmt = total * 1e-12;
   const entries: [spectral.Color, number][] = [];
   for (let i = 0; i < PIGMENT_COUNT; i++) {
     const id = PIGMENT_IDS[i];
     const amt = amounts[id] ?? 0;
-    if (amt > VOLUME_EPSILON) {
+    if (Number.isFinite(amt) && amt > minAmt) {
       entries.push([PIGMENT_COLOR_LIST[i], amt]);
     }
   }
@@ -117,12 +125,20 @@ export function mixFactorsFastXYZ(
   factors: ArrayLike<number>,
   outXYZ?: [number, number, number],
 ): [number, number, number] | null {
+  let totalFactor = 0;
+  for (let p = 0; p < PIGMENT_COUNT; p++) {
+    const f = factors[p];
+    if (Number.isFinite(f) && f > 0) totalFactor += f;
+  }
+  if (totalFactor <= VOLUME_EPSILON) return null;
+
+  const minFactor = totalFactor * 1e-12;
   let totalConc = 0;
   let activeCount = 0;
 
   for (let p = 0; p < PIGMENT_COUNT; p++) {
     const f = factors[p];
-    if (f > VOLUME_EPSILON) {
+    if (Number.isFinite(f) && f > minFactor) {
       const c = f * f * PIGMENT_WEIGHTS[p];
       _conc[p] = c;
       totalConc += c;
@@ -175,16 +191,30 @@ export function mixPigmentsFastXYZ(
   return mixFactorsFastXYZ(factors, outXYZ);
 }
 
+const HEX_3_RE = /^[0-9a-fA-F]{3}$/;
+const HEX_6_RE = /^[0-9a-fA-F]{6}$/;
+
+export function isValidHexColor(hex: unknown): hex is string {
+  if (typeof hex !== 'string') return false;
+  const trimmed = hex.trim();
+  const clean = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  return HEX_3_RE.test(clean) || HEX_6_RE.test(clean);
+}
+
 export function hexToSRGB(hex: string): [number, number, number] {
-  const clean = hex.trim().replace(/^#/, '');
-  if (clean.length === 3) {
+  if (typeof hex !== 'string') {
+    throw new Error(`Invalid hex color: "${String(hex)}"`);
+  }
+  const trimmed = hex.trim();
+  const clean = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (HEX_3_RE.test(clean)) {
     return [
       parseInt(clean[0] + clean[0], 16),
       parseInt(clean[1] + clean[1], 16),
       parseInt(clean[2] + clean[2], 16),
     ];
   }
-  if (clean.length === 6) {
+  if (HEX_6_RE.test(clean)) {
     return [
       parseInt(clean.slice(0, 2), 16),
       parseInt(clean.slice(2, 4), 16),
@@ -195,7 +225,8 @@ export function hexToSRGB(hex: string): [number, number, number] {
 }
 
 export function srgbToHex(rgb: readonly [number, number, number]): string {
-  const clampByte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  const clampByte = (v: number) =>
+    Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0;
   return (
     '#' +
     [clampByte(rgb[0]), clampByte(rgb[1]), clampByte(rgb[2])]

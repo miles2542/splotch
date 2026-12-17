@@ -4,9 +4,26 @@ export const SCRAPE_DEADZONE_PX_PER_MS = 0.04;
 export const SCRAPE_MAX_SPEED_PX_PER_MS = 2.5;
 export const SILENT_GAIN = 0.0001;
 
-const SCRAPE_ATTACK_TC = 0.015;
-const SCRAPE_FREQ_TC = 0.025;
+const SCRAPE_ATTACK_TC = 0.018;
+const SCRAPE_FREQ_TC = 0.028;
 const SCRAPE_RELEASE_TC = 0.04;
+const SCRAPE_MIN_UPDATE_INTERVAL_SEC = 0.012;
+const SCRAPE_IDLE_TIMEOUT_MS = 110;
+
+function disconnectOnEnd(
+  source: AudioScheduledSourceNode,
+  nodes: readonly AudioNode[],
+): void {
+  source.onended = () => {
+    for (const node of nodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore disconnect errors after context teardown.
+      }
+    }
+  };
+}
 
 // Warm pentatonic pitch offsets across pigment pots so repeated taps feel musical.
 const DOLLOP_PITCH_LADDER = [0.92, 0.98, 1.04, 1.1, 1.18, 0.95, 1.01, 1.07, 1.14];
@@ -31,9 +48,9 @@ export function computeKnifeScrapeParams(
       active: false,
       clampedSpeed: 0,
       masterGain: SILENT_GAIN,
-      scrapeFreqHz: 900,
+      scrapeFreqHz: 520,
       scrapeGain: SILENT_GAIN,
-      squelchFreqHz: 180,
+      squelchFreqHz: 160,
       squelchLfoHz: 3,
       squelchLfoDepthHz: 0,
       squelchGain: SILENT_GAIN,
@@ -48,33 +65,34 @@ export function computeKnifeScrapeParams(
   );
   const curved = Math.pow(norm, 0.72);
 
-  const scrapeFreqHz = 900 + speedRatio * 2300;
-  const squelchFreqHz = 180 + speedRatio * 570;
-  const squelchLfoHz = 3 + speedRatio * 8;
+  // Warm ceramic palette-knife band (520-1850 Hz) avoids harsh 2.5-4 kHz phone-speaker hiss.
+  const scrapeFreqHz = 520 + speedRatio * 1330;
+  const squelchFreqHz = 160 + speedRatio * 380;
+  const squelchLfoHz = 3 + speedRatio * 6.5;
 
   if (onPaint) {
     return {
       active: true,
       clampedSpeed,
-      masterGain: Math.max(SILENT_GAIN, 0.06 + curved * 0.34),
+      masterGain: Math.max(SILENT_GAIN, 0.05 + curved * 0.28),
       scrapeFreqHz,
-      scrapeGain: 0.14 + norm * 0.18,
+      scrapeGain: 0.12 + norm * 0.14,
       squelchFreqHz,
       squelchLfoHz,
-      squelchLfoDepthHz: 65 + norm * 165,
-      squelchGain: 0.36 + norm * 0.34,
+      squelchLfoDepthHz: 45 + norm * 110,
+      squelchGain: 0.32 + norm * 0.28,
     };
   }
 
   return {
     active: true,
     clampedSpeed,
-    masterGain: Math.max(SILENT_GAIN, 0.04 + curved * 0.22),
+    masterGain: Math.max(SILENT_GAIN, 0.035 + curved * 0.18),
     scrapeFreqHz,
-    scrapeGain: 0.24 + norm * 0.22,
+    scrapeGain: 0.2 + norm * 0.18,
     squelchFreqHz,
     squelchLfoHz,
-    squelchLfoDepthHz: 15,
+    squelchLfoDepthHz: 12,
     squelchGain: 0.02,
   };
 }
@@ -136,7 +154,7 @@ function createSoftClipCurve(samples = 256): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(new ArrayBuffer(samples * Float32Array.BYTES_PER_ELEMENT));
   for (let i = 0; i < samples; i++) {
     const x = (i * 2) / (samples - 1) - 1;
-    curve[i] = Math.tanh(x * 1.8);
+    curve[i] = Math.tanh(x * 1.25);
   }
   return curve;
 }
@@ -153,10 +171,15 @@ export class KnifeScrapeSynth {
   private readonly squelchFilter: BiquadFilterNode;
   private readonly squelchShaper: WaveShaperNode;
   private readonly squelchGain: GainNode;
+  private readonly warmthFilter: BiquadFilterNode;
   private readonly lfoOsc: OscillatorNode;
   private readonly lfoDepth: GainNode;
   private readonly masterMixGain: GainNode;
   private destroyed = false;
+  private lastScheduledTime = -1;
+  private lastActive = false;
+  private lastOnPaint = false;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     ctx: AudioContext,
@@ -172,8 +195,8 @@ export class KnifeScrapeSynth {
     // Layer A: soft steel-on-ceramic glide
     this.scrapeFilter = ctx.createBiquadFilter();
     this.scrapeFilter.type = 'bandpass';
-    this.scrapeFilter.frequency.value = 900;
-    this.scrapeFilter.Q.value = 4.5;
+    this.scrapeFilter.frequency.value = 520;
+    this.scrapeFilter.Q.value = 2.2;
 
     this.scrapeGain = ctx.createGain();
     this.scrapeGain.gain.value = SILENT_GAIN;
@@ -181,8 +204,8 @@ export class KnifeScrapeSynth {
     // Layer B: viscous wet-paint squelch
     this.squelchFilter = ctx.createBiquadFilter();
     this.squelchFilter.type = 'lowpass';
-    this.squelchFilter.frequency.value = 180;
-    this.squelchFilter.Q.value = 6.5;
+    this.squelchFilter.frequency.value = 160;
+    this.squelchFilter.Q.value = 3.2;
 
     this.squelchShaper = ctx.createWaveShaper();
     this.squelchShaper.curve = createSoftClipCurve();
@@ -190,6 +213,12 @@ export class KnifeScrapeSynth {
 
     this.squelchGain = ctx.createGain();
     this.squelchGain.gain.value = SILENT_GAIN;
+
+    // Warm ceramic rolloff to tame upper harmonics on mobile speakers
+    this.warmthFilter = ctx.createBiquadFilter();
+    this.warmthFilter.type = 'lowpass';
+    this.warmthFilter.frequency.value = 2400;
+    this.warmthFilter.Q.value = 0.7;
 
     this.lfoOsc = ctx.createOscillator();
     this.lfoOsc.type = 'sine';
@@ -204,12 +233,14 @@ export class KnifeScrapeSynth {
     // Wire graph
     this.noiseSource.connect(this.scrapeFilter);
     this.scrapeFilter.connect(this.scrapeGain);
-    this.scrapeGain.connect(this.masterMixGain);
+    this.scrapeGain.connect(this.warmthFilter);
 
     this.noiseSource.connect(this.squelchFilter);
     this.squelchFilter.connect(this.squelchShaper);
     this.squelchShaper.connect(this.squelchGain);
-    this.squelchGain.connect(this.masterMixGain);
+    this.squelchGain.connect(this.warmthFilter);
+
+    this.warmthFilter.connect(this.masterMixGain);
 
     this.lfoOsc.connect(this.lfoDepth);
     this.lfoDepth.connect(this.squelchFilter.frequency);
@@ -225,6 +256,29 @@ export class KnifeScrapeSynth {
     if (this.destroyed) return params;
 
     const now = this.ctx.currentTime;
+    const stateChanged =
+      params.active !== this.lastActive || onPaint !== this.lastOnPaint;
+
+    if (params.active) {
+      this.armIdleDecay();
+    } else {
+      this.clearIdleDecay();
+    }
+
+    // Throttle redundant 120-240Hz AudioParam writes within the same ~12ms window
+    // while always applying active/onPaint transitions immediately.
+    if (
+      !stateChanged &&
+      this.lastScheduledTime >= 0 &&
+      now - this.lastScheduledTime < SCRAPE_MIN_UPDATE_INTERVAL_SEC
+    ) {
+      return params;
+    }
+
+    this.lastScheduledTime = now;
+    this.lastActive = params.active;
+    this.lastOnPaint = onPaint;
+
     const gainTc = params.active ? SCRAPE_ATTACK_TC : SCRAPE_RELEASE_TC;
 
     this.masterMixGain.gain.setTargetAtTime(params.masterGain, now, gainTc);
@@ -239,13 +293,19 @@ export class KnifeScrapeSynth {
   }
 
   stop(): void {
+    this.clearIdleDecay();
     if (this.destroyed) return;
     const now = this.ctx.currentTime;
-    this.masterMixGain.gain.setTargetAtTime(SILENT_GAIN, now, SCRAPE_RELEASE_TC);
+    this.lastActive = false;
+    this.lastScheduledTime = now;
+    this.scrapeGain.gain.setTargetAtTime(SILENT_GAIN, now, SCRAPE_RELEASE_TC);
+    this.squelchGain.gain.setTargetAtTime(SILENT_GAIN, now, SCRAPE_RELEASE_TC);
     this.lfoDepth.gain.setTargetAtTime(0, now, SCRAPE_RELEASE_TC);
+    this.masterMixGain.gain.setTargetAtTime(SILENT_GAIN, now, SCRAPE_RELEASE_TC);
   }
 
   destroy(): void {
+    this.clearIdleDecay();
     if (this.destroyed) return;
     this.destroyed = true;
     try {
@@ -266,7 +326,23 @@ export class KnifeScrapeSynth {
     this.squelchFilter.disconnect();
     this.squelchShaper.disconnect();
     this.squelchGain.disconnect();
+    this.warmthFilter.disconnect();
     this.masterMixGain.disconnect();
+  }
+
+  private armIdleDecay(): void {
+    this.clearIdleDecay();
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.stop();
+    }, SCRAPE_IDLE_TIMEOUT_MS);
+  }
+
+  private clearIdleDecay(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
   }
 }
 
@@ -303,12 +379,13 @@ export function synthDollopTap(
 
   const plopGain = ctx.createGain();
   plopGain.gain.setValueAtTime(SILENT_GAIN, now);
-  plopGain.gain.linearRampToValueAtTime(0.32, now + 0.01);
+  plopGain.gain.linearRampToValueAtTime(0.24, now + 0.01);
   plopGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.125);
 
   plopOsc.connect(plopFilter);
   plopFilter.connect(plopGain);
   plopGain.connect(destination);
+  disconnectOnEnd(plopOsc, [plopOsc, plopFilter, plopGain]);
   plopOsc.start(now);
   plopOsc.stop(now + 0.135);
 
@@ -320,11 +397,12 @@ export function synthDollopTap(
 
   const thudGain = ctx.createGain();
   thudGain.gain.setValueAtTime(SILENT_GAIN, now);
-  thudGain.gain.linearRampToValueAtTime(0.28, now + 0.005);
+  thudGain.gain.linearRampToValueAtTime(0.2, now + 0.005);
   thudGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.095);
 
   thudOsc.connect(thudGain);
   thudGain.connect(destination);
+  disconnectOnEnd(thudOsc, [thudOsc, thudGain]);
   thudOsc.start(now);
   thudOsc.stop(now + 0.105);
 
@@ -334,16 +412,17 @@ export function synthDollopTap(
   const wetFilter = ctx.createBiquadFilter();
   wetFilter.type = 'bandpass';
   wetFilter.frequency.setValueAtTime(680 * pitch, now);
-  wetFilter.Q.setValueAtTime(3.4, now);
+  wetFilter.Q.setValueAtTime(3.0, now);
 
   const wetGain = ctx.createGain();
   wetGain.gain.setValueAtTime(SILENT_GAIN, now);
-  wetGain.gain.linearRampToValueAtTime(0.14, now + 0.008);
+  wetGain.gain.linearRampToValueAtTime(0.1, now + 0.008);
   wetGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.055);
 
   wetNoise.connect(wetFilter);
   wetFilter.connect(wetGain);
   wetGain.connect(destination);
+  disconnectOnEnd(wetNoise, [wetNoise, wetFilter, wetGain]);
   wetNoise.start(now, Math.random() * 1.5, 0.065);
 }
 
@@ -363,18 +442,19 @@ export function synthTossHalf(
   bladeNoise.buffer = pinkNoiseBuffer;
   const bladeFilter = ctx.createBiquadFilter();
   bladeFilter.type = 'bandpass';
-  bladeFilter.Q.setValueAtTime(5.2, now);
-  bladeFilter.frequency.setValueAtTime(1450 * pitch, now);
-  bladeFilter.frequency.exponentialRampToValueAtTime(2950 * pitch, now + 0.085);
+  bladeFilter.Q.setValueAtTime(3.2, now);
+  bladeFilter.frequency.setValueAtTime(1200 * pitch, now);
+  bladeFilter.frequency.exponentialRampToValueAtTime(2200 * pitch, now + 0.085);
 
   const bladeGain = ctx.createGain();
   bladeGain.gain.setValueAtTime(SILENT_GAIN, now);
-  bladeGain.gain.linearRampToValueAtTime(0.22, now + 0.012);
+  bladeGain.gain.linearRampToValueAtTime(0.18, now + 0.012);
   bladeGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.1);
 
   bladeNoise.connect(bladeFilter);
   bladeFilter.connect(bladeGain);
   bladeGain.connect(destination);
+  disconnectOnEnd(bladeNoise, [bladeNoise, bladeFilter, bladeGain]);
   bladeNoise.start(now, Math.random() * 1.2, 0.11);
 
   // Layer 2: wet paint slide off the blade
@@ -382,7 +462,7 @@ export function synthTossHalf(
   slideNoise.buffer = pinkNoiseBuffer;
   const slideFilter = ctx.createBiquadFilter();
   slideFilter.type = 'bandpass';
-  slideFilter.Q.setValueAtTime(3.0, now);
+  slideFilter.Q.setValueAtTime(2.6, now);
   slideFilter.frequency.setValueAtTime(520 * pitch, now + 0.03);
   slideFilter.frequency.exponentialRampToValueAtTime(1050 * pitch, now + 0.09);
   slideFilter.frequency.exponentialRampToValueAtTime(310 * pitch, now + 0.185);
@@ -390,12 +470,13 @@ export function synthTossHalf(
   const slideGain = ctx.createGain();
   slideGain.gain.setValueAtTime(SILENT_GAIN, now);
   slideGain.gain.setValueAtTime(SILENT_GAIN, now + 0.025);
-  slideGain.gain.linearRampToValueAtTime(0.24, now + 0.065);
+  slideGain.gain.linearRampToValueAtTime(0.2, now + 0.065);
   slideGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.195);
 
   slideNoise.connect(slideFilter);
   slideFilter.connect(slideGain);
   slideGain.connect(destination);
+  disconnectOnEnd(slideNoise, [slideNoise, slideFilter, slideGain]);
   slideNoise.start(now + 0.02, Math.random() * 1.2, 0.19);
 
   // Layer 3: soft downward liquid flick
@@ -407,11 +488,12 @@ export function synthTossHalf(
   const flickGain = ctx.createGain();
   flickGain.gain.setValueAtTime(SILENT_GAIN, now);
   flickGain.gain.setValueAtTime(SILENT_GAIN, now + 0.035);
-  flickGain.gain.linearRampToValueAtTime(0.14, now + 0.055);
+  flickGain.gain.linearRampToValueAtTime(0.12, now + 0.055);
   flickGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.19);
 
   flickOsc.connect(flickGain);
   flickGain.connect(destination);
+  disconnectOnEnd(flickOsc, [flickOsc, flickGain]);
   flickOsc.start(now + 0.035);
   flickOsc.stop(now + 0.2);
 }
@@ -440,6 +522,7 @@ export function synthUndo(ctx: AudioContext, destination: AudioNode): void {
   popOsc.connect(filter);
   filter.connect(gain);
   gain.connect(destination);
+  disconnectOnEnd(popOsc, [popOsc, filter, gain]);
   popOsc.start(now);
   popOsc.stop(now + 0.09);
 }
@@ -477,6 +560,7 @@ export function synthClear(
   bandpass.connect(mellow);
   mellow.connect(gain);
   gain.connect(destination);
+  disconnectOnEnd(noise, [noise, bandpass, mellow, gain]);
   noise.start(now, Math.random() * 1.4, 0.25);
 }
 
@@ -502,12 +586,13 @@ export function synthUiClick(
 
   const bodyGain = ctx.createGain();
   bodyGain.gain.setValueAtTime(SILENT_GAIN, now);
-  bodyGain.gain.linearRampToValueAtTime(0.18, now + 0.003);
+  bodyGain.gain.linearRampToValueAtTime(0.13, now + 0.003);
   bodyGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.045);
 
   bodyOsc.connect(bodyFilter);
   bodyFilter.connect(bodyGain);
   bodyGain.connect(destination);
+  disconnectOnEnd(bodyOsc, [bodyOsc, bodyFilter, bodyGain]);
   bodyOsc.start(now);
   bodyOsc.stop(now + 0.052);
 
@@ -515,17 +600,18 @@ export function synthUiClick(
   tickNoise.buffer = pinkNoiseBuffer;
   const tickFilter = ctx.createBiquadFilter();
   tickFilter.type = 'bandpass';
-  tickFilter.frequency.setValueAtTime(1650 * pitch, now);
-  tickFilter.Q.setValueAtTime(4.0, now);
+  tickFilter.frequency.setValueAtTime(1500 * pitch, now);
+  tickFilter.Q.setValueAtTime(3.2, now);
 
   const tickGain = ctx.createGain();
   tickGain.gain.setValueAtTime(SILENT_GAIN, now);
-  tickGain.gain.linearRampToValueAtTime(0.09, now + 0.002);
+  tickGain.gain.linearRampToValueAtTime(0.06, now + 0.002);
   tickGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.02);
 
   tickNoise.connect(tickFilter);
   tickFilter.connect(tickGain);
   tickGain.connect(destination);
+  disconnectOnEnd(tickNoise, [tickNoise, tickFilter, tickGain]);
   tickNoise.start(now, Math.random() * 1.5, 0.025);
 }
 
@@ -546,11 +632,12 @@ export function synthSubmitStamp(
 
   const thudGain = ctx.createGain();
   thudGain.gain.setValueAtTime(SILENT_GAIN, now);
-  thudGain.gain.linearRampToValueAtTime(0.36, now + 0.006);
+  thudGain.gain.linearRampToValueAtTime(0.3, now + 0.006);
   thudGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.15);
 
   thud.connect(thudGain);
   thudGain.connect(destination);
+  disconnectOnEnd(thud, [thud, thudGain]);
   thud.start(now);
   thud.stop(now + 0.16);
 
@@ -562,12 +649,13 @@ export function synthSubmitStamp(
 
   const snapGain = ctx.createGain();
   snapGain.gain.setValueAtTime(SILENT_GAIN, now);
-  snapGain.gain.linearRampToValueAtTime(0.18, now + 0.004);
+  snapGain.gain.linearRampToValueAtTime(0.14, now + 0.004);
   snapGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, now + 0.045);
 
   snap.connect(snapFilter);
   snapFilter.connect(snapGain);
   snapGain.connect(destination);
+  disconnectOnEnd(snap, [snap, snapFilter, snapGain]);
   snap.start(now, Math.random() * 1.4, 0.055);
 }
 
@@ -593,6 +681,7 @@ export function synthErrorBonk(ctx: AudioContext, destination: AudioNode): void 
   osc.connect(filter);
   filter.connect(gain);
   gain.connect(destination);
+  disconnectOnEnd(osc, [osc, filter, gain]);
   osc.start(now);
   osc.stop(now + 0.08);
 }
@@ -612,6 +701,7 @@ function scheduleMalletNote(
   filter.frequency.setValueAtTime(cutoffHz, startTime);
 
   const noteGain = ctx.createGain();
+  noteGain.gain.value = SILENT_GAIN;
   noteGain.gain.setValueAtTime(SILENT_GAIN, startTime);
   noteGain.gain.linearRampToValueAtTime(peakGain, startTime + 0.007);
   noteGain.gain.exponentialRampToValueAtTime(SILENT_GAIN, startTime + durationSec);
@@ -638,6 +728,7 @@ function scheduleMalletNote(
   filter.connect(noteGain);
   noteGain.connect(destination);
 
+  disconnectOnEnd(fundamental, [fundamental, overtone, overtoneGain, filter, noteGain]);
   fundamental.start(startTime);
   fundamental.stop(startTime + durationSec + 0.02);
   overtone.start(startTime);
@@ -666,9 +757,9 @@ export function synthReveal(
           hz,
           now + i * 0.072,
           0.72 + i * 0.05,
-          0.16,
-          2800,
-          0.26,
+          0.14,
+          2600,
+          0.22,
         );
       });
       break;
@@ -683,9 +774,9 @@ export function synthReveal(
           hz,
           now + i * 0.08,
           0.62,
-          0.17,
-          2400,
-          0.2,
+          0.15,
+          2300,
+          0.18,
         );
       });
       break;

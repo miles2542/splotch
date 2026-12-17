@@ -62,6 +62,7 @@ class MockOscillatorNode extends MockAudioNode {
   readonly frequency = new MockAudioParam();
   readonly start = vi.fn();
   readonly stop = vi.fn();
+  onended: (() => void) | null = null;
 }
 
 class MockBufferSourceNode extends MockAudioNode {
@@ -70,6 +71,7 @@ class MockBufferSourceNode extends MockAudioNode {
   readonly playbackRate = new MockAudioParam();
   readonly start = vi.fn();
   readonly stop = vi.fn();
+  onended: (() => void) | null = null;
 }
 
 class MockAudioContext {
@@ -347,6 +349,10 @@ describe('iOS Safari hardening, sample overrides & reveal tiers', () => {
       'pointerdown',
       expect.any(Function),
     );
+    expect(mockDocument.removeEventListener).toHaveBeenCalledWith(
+      'touchstart',
+      expect.any(Function),
+    );
     expect(ctx.close).toHaveBeenCalledTimes(1);
   });
 
@@ -413,5 +419,148 @@ describe('iOS Safari hardening, sample overrides & reveal tiers', () => {
     engine.updateKnifeScrape(1.5, true);
     engine.playReveal(99);
     expect(ctx.oscillators.length).toBe(oscCountAfterDestroy);
+  });
+});
+
+describe('mobile 120-240Hz scrape hardening, idle decay, vibrate guard & node teardown', () => {
+  it('throttles 240Hz scrape updates, keeps warm frequency bounds, and leaks zero nodes', () => {
+    const engine = new AudioEngine({
+      audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+      storage: null,
+      vibrate: null,
+    });
+    engine.unlock();
+    const ctx = MockAudioContext.instances[0];
+
+    // Simulate 1 second of 240Hz pointermove updates (~4.17ms per step)
+    for (let i = 0; i < 240; i++) {
+      ctx.currentTime = 1.0 + i * (1 / 240);
+      const speed = 0.3 + (i % 15) * 0.14;
+      const params = computeKnifeScrapeParams(speed, true);
+      expect(params.scrapeFreqHz).toBeLessThanOrEqual(1850);
+      expect(params.squelchFreqHz - params.squelchLfoDepthHz).toBeGreaterThan(0);
+      engine.updateKnifeScrape(speed, true);
+    }
+
+    // Only 1 noise buffer source (+1 silent unlock pulse) and 1 LFO oscillator created
+    expect(ctx.bufferSources.length).toBe(2);
+    expect(ctx.oscillators.length).toBe(1);
+
+    const scrapeMasterGain = ctx.gains[ctx.gains.length - 1];
+    // Throttled well below raw 240 calls while remaining responsive (~80-85 Hz max)
+    expect(scrapeMasterGain.gain.setTargetAtTime.mock.calls.length).toBeLessThan(100);
+    expect(scrapeMasterGain.gain.setTargetAtTime.mock.calls.length).toBeGreaterThan(50);
+
+    engine.destroy();
+  });
+
+  it('auto-fades scrape to silence when pointer pauses mid-drag (idle decay) and on tab hide', () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Map<string, Set<EventListener>>();
+      const mockDocument = {
+        visibilityState: 'visible',
+        addEventListener: vi.fn((event: string, cb: EventListener) => {
+          if (!listeners.has(event)) listeners.set(event, new Set());
+          listeners.get(event)!.add(cb);
+        }),
+        removeEventListener: vi.fn((event: string, cb: EventListener) => {
+          listeners.get(event)?.delete(cb);
+        }),
+      };
+      vi.stubGlobal('document', mockDocument);
+
+      const engine = new AudioEngine({
+        audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+        storage: null,
+        vibrate: null,
+      });
+      engine.unlock();
+      const ctx = MockAudioContext.instances[0];
+
+      engine.updateKnifeScrape(1.2, true);
+      const scrapeMasterGain = ctx.gains[ctx.gains.length - 1];
+      expect(scrapeMasterGain.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeGreaterThan(
+        SILENT_GAIN,
+      );
+
+      // Finger pauses stationary without pointerup -> idle decay fires
+      vi.advanceTimersByTime(120);
+      expect(scrapeMasterGain.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(SILENT_GAIN);
+
+      // Resume scraping, then hide tab -> immediately stops
+      ctx.currentTime += 0.2;
+      engine.updateKnifeScrape(1.0, true);
+      expect(scrapeMasterGain.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeGreaterThan(
+        SILENT_GAIN,
+      );
+      mockDocument.visibilityState = 'hidden';
+      for (const cb of listeners.get('visibilitychange') ?? []) {
+        cb({} as Event);
+      }
+      expect(scrapeMasterGain.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(SILENT_GAIN);
+
+      engine.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('guards navigator.vibrate before userActivation and disconnects one-shot nodes on end', () => {
+    const nativeVibrate = vi.fn(() => true);
+    const userActivation = { hasBeenActive: false };
+    vi.stubGlobal('navigator', {
+      vibrate: nativeVibrate,
+      userActivation,
+    });
+
+    const engine = new AudioEngine({
+      audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+      storage: null,
+    });
+
+    // Before first user gesture, default vibrate must not trigger Chrome intervention warning
+    engine.playDollopTap(0);
+    expect(nativeVibrate).not.toHaveBeenCalled();
+
+    // After user gesture, vibration proceeds normally
+    userActivation.hasBeenActive = true;
+    engine.playDollopTap(1);
+    expect(nativeVibrate).toHaveBeenCalledWith(12);
+
+    // One-shot oscillators disconnect cleanly when onended fires
+    const ctx = MockAudioContext.instances[0];
+    const osc = ctx.oscillators[0];
+    expect(typeof osc.onended).toBe('function');
+    osc.onended?.();
+    expect(osc.disconnect).toHaveBeenCalled();
+
+    // Closed AudioContext is safely ignored without throwing
+    ctx.state = 'closed';
+    const oscBefore = ctx.oscillators.length;
+    expect(() => engine.playUndo()).not.toThrow();
+    expect(ctx.oscillators.length).toBe(oscBefore);
+
+    engine.destroy();
+  });
+
+  it('falls back safely when a sample override slice is out of bounds', () => {
+    const engine = new AudioEngine({
+      audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+      storage: null,
+      vibrate: null,
+    });
+    engine.unlock();
+    const ctx = MockAudioContext.instances[0];
+
+    const shortBuf = ctx.createBuffer(1, 4410, 44100); // 0.1s
+    engine.registerSampleOverride('undo', shortBuf, { startSec: 5.0, durationSec: 0.2 });
+
+    const oscBefore = ctx.oscillators.length;
+    expect(() => engine.playUndo()).not.toThrow();
+    // Fell back to procedural synthUndo
+    expect(ctx.oscillators.length).toBeGreaterThan(oscBefore);
+
+    engine.destroy();
   });
 });

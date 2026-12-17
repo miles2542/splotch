@@ -203,7 +203,9 @@ export function ciede2000(
   const termC = dCp / (kC * SC);
   const termH = dHp / (kH * SH);
 
-  return Math.sqrt(termL * termL + termC * termC + termH * termH + RT * termC * termH);
+  return Math.sqrt(
+    Math.max(0, termL * termL + termC * termC + termH * termH + RT * termC * termH),
+  );
 }
 
 export function deltaE00(
@@ -218,6 +220,7 @@ export function deltaE00(
  * score(ΔE00) = 100 * exp(-(ΔE00 / 13.5)^1.45)
  */
 export function scoreFromDeltaE(deltaE: number): number {
+  if (!Number.isFinite(deltaE)) return deltaE < 0 ? 100 : 0;
   const clamped = Math.max(0, deltaE);
   return 100 * Math.exp(-Math.pow(clamped / SCORE_TAU, SCORE_POWER));
 }

@@ -209,20 +209,31 @@ function computeSimplexSeeds(targetColor: spectral.Color, maxDabs: number): Uint
   }
 
   const alpha = new Float64Array(PIGMENT_COUNT).fill(1 / PIGMENT_COUNT);
+  const y = new Float64Array(alpha);
+  const prevAlpha = new Float64Array(alpha);
   const candidate = new Float64Array(PIGMENT_COUNT);
 
-  // 30 iterations of Projected Gradient Descent on the 9-simplex
-  for (let iter = 0; iter < 30; iter++) {
+  // 50 iterations of FISTA (Nesterov-accelerated PGD) on the 9-simplex
+  // for fast convergence across ill-conditioned white-vs-black K/S spectra.
+  let t = 1;
+  for (let iter = 0; iter < 50; iter++) {
+    prevAlpha.set(alpha);
     for (let i = 0; i < PIGMENT_COUNT; i++) {
-      let gAlpha = 0;
+      let gY = 0;
       const row = i * PIGMENT_COUNT;
       for (let j = 0; j < PIGMENT_COUNT; j++) {
-        gAlpha += GRAM[row + j] * alpha[j];
+        gY += GRAM[row + j] * y[j];
       }
-      const grad = 2 * (gAlpha - rhs[i]);
-      candidate[i] = alpha[i] - PGD_STEP_SIZE * grad;
+      const grad = 2 * (gY - rhs[i]);
+      candidate[i] = y[i] - PGD_STEP_SIZE * grad;
     }
     projectOntoSimplex(candidate, alpha);
+    const tNext = 0.5 * (1 + Math.sqrt(1 + 4 * t * t));
+    const momentum = (t - 1) / tNext;
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      y[i] = alpha[i] + momentum * (alpha[i] - prevAlpha[i]);
+    }
+    t = tNext;
   }
 
   // Invert spectral.js quadratic weighting: alpha_i proportional to c_i^2 * w_i
@@ -260,9 +271,17 @@ export function solveRecipe(
   options: SolverOptions = {},
 ): SolverResult {
   const t0 = performance.now();
-  const maxDabs = Math.max(1, Math.min(20, options.maxDabs ?? MAX_CLASSIC_VOLUME));
-  const beamWidth = Math.max(4, options.beamWidth ?? 12);
-  const simplicityTol = options.simplicityToleranceDeltaE ?? 0.15;
+  const rawMaxDabs = options.maxDabs ?? MAX_CLASSIC_VOLUME;
+  const maxDabs = Math.max(
+    1,
+    Math.min(20, Number.isFinite(rawMaxDabs) ? Math.floor(rawMaxDabs) : MAX_CLASSIC_VOLUME),
+  );
+  const rawBeamWidth = options.beamWidth ?? 12;
+  const beamWidth = Math.max(4, Number.isFinite(rawBeamWidth) ? Math.floor(rawBeamWidth) : 12);
+  const simplicityTol =
+    options.simplicityToleranceDeltaE !== undefined && Number.isFinite(options.simplicityToleranceDeltaE)
+      ? Math.max(0, options.simplicityToleranceDeltaE)
+      : 0.15;
 
   const targetColor = colorToSpectral(target);
   const targetLab = xyzToLab(targetColor.XYZ);
@@ -271,27 +290,44 @@ export function solveRecipe(
   const seeds = computeSimplexSeeds(targetColor, maxDabs);
 
   // Stage 2: Forward Beam Search over k = 1..maxDabs
+  // globalSeen caches deltaE by reduced canonical ratio; per-layer exactKeys
+  // keep scaled multiples (e.g. [2,0,..] -> [9,0,..]) expandable to reach high-ratio pastels/darks.
   const globalSeen = new Map<string, Candidate>();
   let beam: Candidate[] = [];
 
-  const registerCandidate = (counts: Uint8Array, targetList: Candidate[]) => {
+  const registerCandidate = (
+    counts: Uint8Array,
+    targetList: Candidate[],
+    layerExactSeen: Set<string>,
+  ) => {
+    const exactKey = `${counts[0]},${counts[1]},${counts[2]},${counts[3]},${counts[4]},${counts[5]},${counts[6]},${counts[7]},${counts[8]}`;
+    if (layerExactSeen.has(exactKey)) return;
+    layerExactSeen.add(exactKey);
+
     const key = canonicalKey(counts);
     const existing = globalSeen.get(key);
+    const total = sumCounts(counts);
+    let deltaE: number;
     if (existing) {
-      // Keep the simpler integer representation if we already evaluated this ratio.
-      const total = sumCounts(counts);
+      deltaE = existing.deltaE;
       if (total < existing.total) {
         existing.counts = new Uint8Array(counts);
         existing.total = total;
       }
+      targetList.push({
+        counts: new Uint8Array(counts),
+        deltaE,
+        distinct: existing.distinct,
+        total,
+      });
       return;
     }
-    const deltaE = evaluateCountsFast(counts, targetLab);
+    deltaE = evaluateCountsFast(counts, targetLab);
     const cand: Candidate = {
       counts: new Uint8Array(counts),
       deltaE,
       distinct: countDistinct(counts),
-      total: sumCounts(counts),
+      total,
     };
     globalSeen.set(key, cand);
     targetList.push(cand);
@@ -299,28 +335,30 @@ export function solveRecipe(
 
   // Depth k = 1: all 9 single pigments + seed[0]
   const depth1: Candidate[] = [];
+  const depth1Exact = new Set<string>();
   for (let p = 0; p < PIGMENT_COUNT; p++) {
     const c = new Uint8Array(PIGMENT_COUNT);
     c[p] = 1;
-    registerCandidate(c, depth1);
+    registerCandidate(c, depth1, depth1Exact);
   }
-  if (seeds[0]) registerCandidate(seeds[0], depth1);
+  if (seeds[0]) registerCandidate(seeds[0], depth1, depth1Exact);
   depth1.sort((a, b) => a.deltaE - b.deltaE);
   beam = depth1.slice(0, beamWidth);
 
   for (let k = 2; k <= maxDabs; k++) {
     const nextLayer: Candidate[] = [];
+    const layerExact = new Set<string>();
     for (let bi = 0; bi < beam.length; bi++) {
       const parent = beam[bi].counts;
       for (let p = 0; p < PIGMENT_COUNT; p++) {
         const nextCounts = new Uint8Array(parent);
         nextCounts[p] += 1;
-        registerCandidate(nextCounts, nextLayer);
+        registerCandidate(nextCounts, nextLayer, layerExact);
       }
     }
     const seed = seeds[k - 1];
     if (seed) {
-      registerCandidate(seed, nextLayer);
+      registerCandidate(seed, nextLayer, layerExact);
     }
     nextLayer.sort((a, b) => a.deltaE - b.deltaE);
     beam = nextLayer.slice(0, beamWidth);

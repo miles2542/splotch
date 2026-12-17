@@ -17,13 +17,17 @@ import {
   getArtistCoaching,
   getNormalizedRatios,
   getScoreTier,
+  hexToSRGB,
+  isEmptyMix,
   isPerfectMatch,
+  isValidHexColor,
   mixPigments,
   mixPigmentsFastXYZ,
   mixPigmentsToHex,
   scoreFromDeltaE,
   setRatio,
   solveRecipe,
+  srgbToHex,
   tossHalf,
   totalVolume,
   undo,
@@ -339,5 +343,165 @@ describe('3-stage <=10-dab recipe solver & reachable target generator', () => {
     expect(hueQuadrants.size).toBeGreaterThanOrEqual(3);
     expect(maxL - minL).toBeGreaterThan(0.25);
     expect(PIGMENT_IDS).toHaveLength(9);
+  });
+});
+
+describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 60+ solver stress', () => {
+  it('maintains exact ratios across 4 consecutive tossHalf calls and collapses sub-epsilon residuals cleanly', () => {
+    let mix = createPigmentMix('classic_10dab');
+    mix = addDab(mix, 'phthalo_blue', 1);
+    for (let i = 0; i < 4; i++) {
+      mix = tossHalf(mix);
+    }
+    expect(mix.amounts.phthalo_blue).toBeCloseTo(0.0625, 12);
+    expect(isEmptyMix(mix)).toBe(false);
+    expect(mixPigments(mix)).not.toBeNull();
+    expect(mixPigmentsFastXYZ(mix)).not.toBeNull();
+
+    for (let i = 0; i < 9; i++) {
+      mix = addDab(mix, 'titanium_white', 1);
+    }
+    const ratios = getNormalizedRatios(mix);
+    expect(ratios.titanium_white / ratios.phthalo_blue).toBeCloseTo(144, 6);
+
+    // 20 consecutive tossHalf calls on a 1-dab mix collapses cleanly to exact 0 (no zombie residual)
+    let tiny = addDab(createPigmentMix('classic_10dab'), 'cadmium_red', 1);
+    for (let i = 0; i < 20; i++) {
+      tiny = tossHalf(tiny);
+    }
+    expect(isEmptyMix(tiny)).toBe(true);
+    expect(totalVolume(tiny)).toBe(0);
+    expect(tiny.amounts.cadmium_red).toBe(0);
+    expect(mixPigments(tiny)).toBeNull();
+    expect(mixPigmentsFastXYZ(tiny)).toBeNull();
+
+    // Adding a new dab after collapse has zero ghost contamination from cadmium_red
+    const fresh = addDab(tiny, 'titanium_white', 1);
+    expect(fresh.amounts.cadmium_red).toBe(0);
+    expect(getNormalizedRatios(fresh).titanium_white).toBe(1);
+
+    // Undoing the collapsing tossHalf restores the exact 2^-19 volume
+    const restored = undo(tiny);
+    expect(isEmptyMix(restored)).toBe(false);
+    expect(restored.amounts.cadmium_red).toBeCloseTo(Math.pow(0.5, 19), 12);
+  });
+
+  it('keeps isEmptyMix, mixPigments, and mixPigmentsFastXYZ consistent on small multi-pigment volumes', () => {
+    // Each pigment is 0.4e-6 (< VOLUME_EPSILON), but total is 1.6e-6 (> VOLUME_EPSILON)
+    const smallMix = {
+      titanium_white: 0.4e-6,
+      hansa_yellow: 0.4e-6,
+      cadmium_red: 0.4e-6,
+      phthalo_blue: 0.4e-6,
+    };
+    expect(isEmptyMix(smallMix)).toBe(false);
+    const canonical = mixPigments(smallMix);
+    const fast = mixPigmentsFastXYZ(smallMix);
+    expect(canonical).not.toBeNull();
+    expect(fast).not.toBeNull();
+    expect(fast![0]).toBeCloseTo(canonical!.XYZ[0], 10);
+
+    // Non-finite values are safely ignored
+    expect(totalVolume({ titanium_white: Number.NaN, mars_black: Number.POSITIVE_INFINITY })).toBe(0);
+    expect(scoreFromDeltaE(Number.NaN)).toBe(0);
+    expect(scoreFromDeltaE(-1)).toBe(100);
+  });
+
+  it('validates and rejects malformed hex strings while clamping srgbToHex safely', () => {
+    const valid = ['#fff', 'FFF', ' #a1B2c3 ', '000000'];
+    for (const hex of valid) {
+      expect(isValidHexColor(hex), hex).toBe(true);
+      expect(() => hexToSRGB(hex)).not.toThrow();
+    }
+    expect(hexToSRGB('#0f8')).toEqual([0, 255, 136]);
+
+    const invalid = ['#ZZZZZZ', '12345g', '##1122', '#-1-2-3', '', '#12345', '#1234567', 'rgb(0,0,0)'];
+    for (const bad of invalid) {
+      expect(isValidHexColor(bad), bad).toBe(false);
+      expect(() => hexToSRGB(bad), bad).toThrow();
+    }
+    expect(isValidHexColor(null)).toBe(false);
+    expect(isValidHexColor(undefined)).toBe(false);
+
+    expect(srgbToHex([Number.NaN, 300, -10])).toBe('#00FF00');
+  });
+
+  it('is strictly deterministic across boundary seeds and handles empty batches', () => {
+    const boundarySeeds = [0, 1, -1, 20261218, 0x7fffffff, 0xffffffff];
+    for (const seed of boundarySeeds) {
+      const a = generateTargetColor({ seed });
+      const b = generateTargetColor({ seed });
+      expect(a.hex).toBe(b.hex);
+      expect(a.recipe).toEqual(b.recipe);
+    }
+
+    expect(generateTargetBatch(0, { seed: 42 })).toEqual([]);
+    const batchA = generateTargetBatch(5, { seed: 20261218 });
+    const batchB = generateTargetBatch(5, { seed: 20261218 });
+    expect(batchA.map((t) => t.hex)).toEqual(batchB.map((t) => t.hex));
+  });
+
+  it('stress-tests solveRecipe across 50 generated targets + 12 extreme/curated targets (<20ms mean, >=95% accuracy)', () => {
+    // Warm up JIT
+    solveRecipe('#4A7C59');
+    solveRecipe('#D4A373');
+
+    const generated = generateTargetBatch(50, { seed: 20261218, maxDabs: 8 });
+    const timings: number[] = [];
+    const scores: number[] = [];
+    const deltaEs: number[] = [];
+
+    for (const target of generated) {
+      const res = solveRecipe(target.hex, { maxDabs: 10 });
+      timings.push(res.elapsedMs);
+      scores.push(res.score);
+      deltaEs.push(res.deltaE);
+      expect(res.totalDabs).toBeLessThanOrEqual(10);
+      expect(res.totalDabs).toBeGreaterThanOrEqual(1);
+    }
+
+    // Curated adversarial targets: high-ratio near-white, very dark, muted earth, saturated primaries/secondaries
+    const highRatioIceBlue = mixPigmentsToHex({ titanium_white: 9, phthalo_blue: 1 })!;
+    const highRatioCharcoalRed = mixPigmentsToHex({ mars_black: 9, cadmium_red: 1 })!;
+    const curatedTargets = [
+      { name: '9:1 Ice Blue', hex: highRatioIceBlue, minScore: 98 },
+      { name: '9:1 Charcoal Red', hex: highRatioCharcoalRed, minScore: 98 },
+      { name: 'Near-White Warm', hex: '#F1ECE4', minScore: 90 },
+      { name: 'Very Dark Espresso', hex: '#281F1B', minScore: 85 },
+      { name: 'Muted Sage', hex: '#7A8B76', minScore: 90 },
+      { name: 'Terracotta Clay', hex: '#B85D43', minScore: 90 },
+      { name: 'Dusty Rose', hex: '#C28A96', minScore: 90 },
+      { name: 'Deep Teal', hex: '#185A68', minScore: 90 },
+      { name: 'Mustard Ochre', hex: '#C6922E', minScore: 90 },
+      { name: 'Royal Plum', hex: '#5A2C6B', minScore: 90 },
+      { name: 'Vivid Orange', hex: '#EA7A26', minScore: 90 },
+      { name: 'Forest Olive', hex: '#4B5B32', minScore: 90 },
+    ];
+
+    const curatedScores: number[] = [];
+    for (const item of curatedTargets) {
+      const res = solveRecipe(item.hex, { maxDabs: 10 });
+      timings.push(res.elapsedMs);
+      curatedScores.push(res.score);
+      expect(res.score, `${item.name} (${item.hex})`).toBeGreaterThanOrEqual(item.minScore);
+    }
+
+    timings.sort((a, b) => a - b);
+    const meanMs = timings.reduce((a, b) => a + b, 0) / timings.length;
+    const p95Ms = timings[Math.floor(timings.length * 0.95)];
+    const maxMs = timings[timings.length - 1];
+    const meanGenScore = scores.reduce((a, b) => a + b, 0) / scores.length;
+    const minGenScore = Math.min(...scores);
+    const pass95Count = scores.filter((s) => s >= 95).length;
+    const maxDeltaE = Math.max(...deltaEs);
+
+    console.info(
+      `[Solver Stress 62 Targets] mean=${meanMs.toFixed(2)}ms | p95=${p95Ms.toFixed(2)}ms | max=${maxMs.toFixed(2)}ms | genMeanScore=${meanGenScore.toFixed(2)}% | genMinScore=${minGenScore.toFixed(2)}% | >=95%: ${pass95Count}/50 | maxDeltaE=${maxDeltaE.toFixed(3)} | curatedMin=${Math.min(...curatedScores).toFixed(2)}%`,
+    );
+
+    expect(meanMs).toBeLessThan(20);
+    expect(meanGenScore).toBeGreaterThanOrEqual(98);
+    expect(minGenScore).toBeGreaterThanOrEqual(95);
+    expect(pass95Count).toBe(50);
   });
 });

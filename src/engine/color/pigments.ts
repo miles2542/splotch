@@ -170,7 +170,7 @@ export function totalVolume(mixOrAmounts: PigmentMix | Partial<PigmentAmounts>):
   let sum = 0;
   for (const id of PIGMENT_IDS) {
     const v = amounts[id] ?? 0;
-    if (v > 0) sum += v;
+    if (Number.isFinite(v) && v > 0) sum += v;
   }
   return sum;
 }
@@ -196,10 +196,18 @@ function applyAction(amounts: Readonly<PigmentAmounts>, action: SlabAction): Pig
     }
     case 'TOSS_HALF': {
       const next = createEmptyAmounts();
+      let sum = 0;
       for (const id of PIGMENT_IDS) {
         const v = amounts[id] * 0.5;
         // Preserve minority floating-point volumes (never round to integers).
-        next[id] = v > 1e-12 ? v : 0;
+        if (Number.isFinite(v) && v > 1e-12) {
+          next[id] = v;
+          sum += v;
+        }
+      }
+      // Collapse sub-epsilon totals cleanly to zero so isEmptyMix never leaves zombie residuals.
+      if (sum <= VOLUME_EPSILON) {
+        return createEmptyAmounts();
       }
       return next;
     }
@@ -242,14 +250,19 @@ export function tossHalf(mix: PigmentMix): PigmentMix {
 
 export function setRatio(mix: PigmentMix, partialAmounts: Partial<PigmentAmounts>): PigmentMix {
   const sanitized = createEmptyAmounts();
+  let sum = 0;
   for (const id of PIGMENT_IDS) {
     const v = partialAmounts[id] ?? 0;
-    sanitized[id] = Number.isFinite(v) && v > 0 ? v : 0;
+    if (Number.isFinite(v) && v > 0) {
+      sanitized[id] = v;
+      sum += v;
+    }
   }
-  const action: SlabAction = { type: 'SET_RATIO', amounts: sanitized };
+  const finalAmounts = sum <= VOLUME_EPSILON ? createEmptyAmounts() : sanitized;
+  const action: SlabAction = { type: 'SET_RATIO', amounts: finalAmounts };
   return {
     mode: mix.mode,
-    amounts: sanitized,
+    amounts: finalAmounts,
     history: [...mix.history, action],
   };
 }
@@ -290,7 +303,8 @@ export function getNormalizedRatios(mixOrAmounts: PigmentMix | Partial<PigmentAm
   const out = createEmptyAmounts();
   if (total <= VOLUME_EPSILON) return out;
   for (const id of PIGMENT_IDS) {
-    out[id] = (amounts[id] ?? 0) / total;
+    const v = amounts[id] ?? 0;
+    out[id] = Number.isFinite(v) && v > 0 ? v / total : 0;
   }
   return out;
 }
@@ -299,7 +313,7 @@ export function amountsToArray(amounts: Partial<PigmentAmounts>): Float64Array {
   const arr = new Float64Array(PIGMENT_COUNT);
   for (let i = 0; i < PIGMENT_COUNT; i++) {
     const v = amounts[PIGMENT_IDS[i]] ?? 0;
-    arr[i] = v > 0 ? v : 0;
+    arr[i] = Number.isFinite(v) && v > 0 ? v : 0;
   }
   return arr;
 }
@@ -308,7 +322,7 @@ export function arrayToAmounts(counts: ArrayLike<number>): PigmentAmounts {
   const out = createEmptyAmounts();
   for (let i = 0; i < PIGMENT_COUNT; i++) {
     const v = counts[i] ?? 0;
-    out[PIGMENT_IDS[i]] = v > 0 ? v : 0;
+    out[PIGMENT_IDS[i]] = Number.isFinite(v) && v > 0 ? v : 0;
   }
   return out;
 }
