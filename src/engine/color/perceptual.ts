@@ -278,6 +278,114 @@ export interface CoachingResult {
   readonly deltas: OKLChDeltas;
 }
 
+export type CoachingQuipTier = 'perfect' | 'master' | 'close' | 'solid' | 'wild';
+
+export const COACHING_QUIPS: Readonly<Record<CoachingQuipTier, readonly string[]>> = {
+  perfect: [
+    'Did you just eyedropper reality? Put the knife down and take a bow.',
+    'Indistinguishable under gallery glass. The pigments practically mixed themselves.',
+    'Dead ringer. Even a spectrophotometer would squint and call it a tie.',
+    'Pure studio alchemy — that swatch belongs in the permanent collection.',
+    "Not a hair off. Vermeer's ghost is nodding quietly from the corner.",
+    'Textbook Kubelka-Munk mastery. Your eye just beat a lab bench.',
+    'Uncanny. If you painted over the target, nobody would find the seam.',
+    "Museum-grade color matching. Frame the palette knife while you're at it.",
+    'Bullseye on the first glance — your rods and cones are showing off.',
+    "That's the exact pigment recipe the universe had in mind.",
+    'Zero drift, zero guesswork. Cleanest mix on the ceramic slab today.',
+    "Color-blindness test: undefeated. That's a studio-grade twin.",
+  ],
+  master: [
+    'Gallery-ready. Only a magnifying loupe and a grumpy curator could tell.',
+    "Hair's breadth away — one whisper of pigment shy of a dead ringer.",
+    "Serious painter's eye. Most folks would swear those two swatches are twins.",
+    'Dialed in tight. Just a tiny nudge separates this from perfection.',
+    "Chef's kiss of a mix — you're dancing right on the edge of JND.",
+    'Sharper than a fresh palette knife. Practically indistinguishable in daylight.',
+    'Top-shelf mixing. You nailed the mood and nearly stole the exact formula.',
+    'Close enough to hang in the studio window without anyone blinking.',
+    "That's seasoned studio intuition — just a micro-dab away from 100%.",
+    'Subtle, balanced, and controlled. Only the finest hair of drift remains.',
+    "You've got the pigment whisperer touch — almost indistinguishable.",
+    'Right on the money. One tiny tweak and even a colorimeter gives up.',
+  ],
+  close: [
+    'Right neighborhood, wrong house number — a small nudge brings it home.',
+    'Same family, slightly different cousin. One thoughtful dab will bridge it.',
+    'Good bones on that mix — now tune the temperature and value.',
+    'You caught the spirit of the swatch; tighten the balance to lock it in.',
+    "Solid studio instinct. You're one or two dabs from a gallery match.",
+    'Respectable mix — close enough to see the finish line from here.',
+    'Nice read on the base pigments; polish the nuance to seal the deal.',
+    'Warming up nicely. A quick half-toss and a surgical dab would nail it.',
+    "Strong foundation — you're in the right hue lane, just trimming the edges.",
+    "Almost singing in tune; one small harmonic tweak and it's a match.",
+    'Your eye caught the big picture — now dial in the fine grain.',
+    "Promising blend. You're close enough that the slab is rooting for you.",
+  ],
+  solid: [
+    'Interesting cousin, not quite the sibling — check value before chasing hue.',
+    'Halfway to the target, halfway to a happy accident. Re-anchor the base.',
+    "You're orbiting the swatch — pull the brightness and chroma closer in.",
+    "Decent rough sketch! Now steer it back toward the target's core.",
+    'Not a bad paint color in its own right, just not the one on the easel.',
+    'The slab has character, even if it wandered a few blocks off-route.',
+    'Good start — lock down lightness first, then nudge the hue into place.',
+    "You've got the rough silhouette; time to sculpt the undertones.",
+    'Respectable studio experiment — steer the next round closer to center.',
+    'On the map, just a couple neighborhoods west of the target.',
+    'You can see where it wanted to go — a cleaner primary mix gets you there.',
+    'Solid warm-up mix. Trim the extra pigment and let the core hue breathe.',
+  ],
+  wild: [
+    'Bold creative reinterpretation! Unfortunately the client asked for the swatch on the left.',
+    "Abstract expressionism has entered the chat. Let's start fresh on the slab.",
+    'A fearless detour into completely uncharted pigment territory.',
+    'Great color for a totally different painting. Try building from the dominant primary.',
+    'Plot twist on the palette — wipe the knife and anchor the base hue first.',
+    'Rogue mix energy. Start with two core pigments before adding modifiers.',
+    "That's a statement piece, alright — just not the statement we were matching.",
+    'Way off the trail, but hey, even masters scrape the slab and try again.',
+    'Wildly original! Reset with a simpler 2-pigment base and adjust from there.',
+    'The palette knife went rogue. Match lightness first, then dial in the hue.',
+    'Two different zip codes on the color wheel — clear the slab and regroup.',
+    'Points for audacity. Next round, start light and sneak up on the target.',
+  ],
+};
+
+export function getCoachingQuipTier(score: number): CoachingQuipTier {
+  if (score >= 99.5) return 'perfect';
+  if (score >= 95.0) return 'master';
+  if (score >= 85.0) return 'close';
+  if (score >= 70.0) return 'solid';
+  return 'wild';
+}
+
+function fnv1a32(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export function getCoachingQuip(targetKey: string, score: number): string {
+  const tier = getCoachingQuipTier(score);
+  const bank = COACHING_QUIPS[tier];
+  const scoreTenths = Number.isFinite(score) ? Math.round(score * 10) : 0;
+  const seed = `${targetKey.trim().toUpperCase()}|${scoreTenths}`;
+  return bank[fnv1a32(seed) % bank.length];
+}
+
+function targetToSeedKey(target: string | spectral.Color | Vec3): string {
+  if (typeof target === 'string') return target.trim().toUpperCase();
+  if (target instanceof spectral.Color) {
+    return target.toString({ format: 'hex', method: 'map' }).toUpperCase();
+  }
+  return `${target[0].toFixed(4)},${target[1].toFixed(4)},${target[2].toFixed(4)}`;
+}
+
 // Coaching thresholds from Section 3.2
 const DL_TRIGGER = 0.025;
 const DL_STRONG = 0.075;
@@ -353,14 +461,15 @@ export function getArtistCoaching(
   const dHOk = 2 * Math.sqrt(Math.max(0, mixC * targetC)) * Math.sin(0.5 * Math.abs(dHDeg) * DEG2RAD);
 
   const deltas: OKLChDeltas = { dL, dC, dHDeg, dHOk };
+  const summary = getCoachingQuip(targetToSeedKey(target), score);
 
-  if (deltaE <= SPOT_ON_COACHING_DELTA_E) {
+  if (deltaE <= SPOT_ON_COACHING_DELTA_E || score >= 99.5) {
     return {
       deltaE,
       score,
       tier,
       isSpotOn: true,
-      summary: 'Spot on — indistinguishable to most eyes',
+      summary,
       callouts: [],
       deltas,
     };
@@ -423,7 +532,7 @@ export function getArtistCoaching(
     score,
     tier,
     isSpotOn: false,
-    summary: null,
+    summary,
     callouts: callouts.slice(0, 2),
     deltas,
   };

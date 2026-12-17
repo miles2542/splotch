@@ -483,10 +483,15 @@ export function solveRecipe(
   const winner = finalists[0] ?? pool[0];
   const amounts = arrayToAmounts(winner.counts);
 
-  // Final verification through canonical spectral.mix()
+  // Final verification through canonical spectral.mix(), matching player scoring parity:
+  // when target is a hex string, score the quantized hex output so identical recipes always produce === score/deltaE.
   const canonicalColor = mixPigments(amounts)!;
-  const canonicalLab = xyzToLab(canonicalColor.XYZ);
-  const verifiedDeltaE = ciede2000(canonicalLab, targetLab);
+  const canonicalHex = canonicalColor.toString({ format: 'hex', method: 'map' });
+  const verifiedLab =
+    typeof target === 'string'
+      ? xyzToLab(colorToSpectral(canonicalHex).XYZ)
+      : xyzToLab(canonicalColor.XYZ);
+  const verifiedDeltaE = ciede2000(verifiedLab, targetLab);
   const elapsedMs = performance.now() - t0;
 
   return {
@@ -494,7 +499,7 @@ export function solveRecipe(
     counts: Array.from(winner.counts),
     totalDabs: winner.total,
     distinctPigments: winner.distinct,
-    hex: canonicalColor.toString({ format: 'hex', method: 'map' }),
+    hex: canonicalHex,
     deltaE: verifiedDeltaE,
     score: scoreFromDeltaE(verifiedDeltaE),
     elapsedMs,

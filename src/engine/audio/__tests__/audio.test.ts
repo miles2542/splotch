@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AudioEngine,
+  DEFAULT_MASTER_VOLUME,
   SCRAPE_DEADZONE_PX_PER_MS,
   SCRAPE_MAX_SPEED_PX_PER_MS,
   SILENT_GAIN,
+  STUDIO_OUTPUT_BOOST,
   computeKnifeScrapeParams,
   getRevealTier,
 } from '../index';
@@ -86,6 +88,7 @@ class MockAudioContext {
   readonly oscillators: MockOscillatorNode[] = [];
   readonly bufferSources: MockBufferSourceNode[] = [];
   readonly filters: MockBiquadFilterNode[] = [];
+  readonly compressors: MockDynamicsCompressorNode[] = [];
 
   readonly resume = vi.fn(async () => {
     this.state = 'running';
@@ -127,7 +130,9 @@ class MockAudioContext {
   }
 
   createDynamicsCompressor(): DynamicsCompressorNode {
-    return new MockDynamicsCompressorNode() as unknown as DynamicsCompressorNode;
+    const node = new MockDynamicsCompressorNode();
+    this.compressors.push(node);
+    return node as unknown as DynamicsCompressorNode;
   }
 
   createOscillator(): OscillatorNode {
@@ -562,5 +567,108 @@ describe('mobile 120-240Hz scrape hardening, idle decay, vibrate guard & node te
     expect(ctx.oscillators.length).toBeGreaterThan(oscBefore);
 
     engine.destroy();
+  });
+});
+
+describe('volume slider, studio output boost & vibration toggle', () => {
+  it('boosts base master gain through the DynamicsCompressorNode limiter and persists volume', () => {
+    const storage = createMemoryStorage();
+    const engine = new AudioEngine({
+      audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+      storage,
+      vibrate: null,
+    });
+
+    expect(engine.getVolume()).toBe(DEFAULT_MASTER_VOLUME);
+    expect(engine.volume).toBe(0.85);
+    expect(STUDIO_OUTPUT_BOOST).toBeGreaterThanOrEqual(2.2);
+    expect(STUDIO_OUTPUT_BOOST).toBeLessThanOrEqual(2.6);
+
+    engine.unlock();
+    const ctx = MockAudioContext.instances[0];
+    const masterGain = ctx.gains[0];
+    const compressor = ctx.compressors[0];
+
+    expect(masterGain.gain.value).toBeCloseTo(0.85 * STUDIO_OUTPUT_BOOST, 6);
+    expect(masterGain.connect).toHaveBeenCalledWith(compressor);
+    expect(compressor.connect).toHaveBeenCalledWith(ctx.destination);
+    expect(compressor.ratio.value).toBeGreaterThanOrEqual(6);
+
+    // Clamping & persistence
+    engine.setVolume(1.5);
+    expect(engine.getVolume()).toBe(1);
+    expect(storage.getItem('splotch:audio:volume')).toBe('1');
+    expect(masterGain.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeCloseTo(
+      STUDIO_OUTPUT_BOOST,
+      6,
+    );
+
+    engine.setVolume(0);
+    expect(engine.getVolume()).toBe(0);
+    expect(masterGain.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(SILENT_GAIN);
+
+    engine.setVolume(Number.NaN);
+    expect(engine.getVolume()).toBe(0);
+
+    engine.setVolume(0.5);
+    expect(storage.getItem('splotch:audio:volume')).toBe('0.5');
+    engine.destroy();
+
+    // Restores persisted volume in a fresh instance
+    const reloaded = new AudioEngine({
+      audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+      storage,
+      vibrate: null,
+    });
+    expect(reloaded.getVolume()).toBe(0.5);
+    reloaded.destroy();
+  });
+
+  it('persists vibrationEnabled and gates all navigator.vibrate calls independently of sound', () => {
+    const storage = createMemoryStorage();
+    const nativeVibrate = vi.fn(() => true);
+    vi.stubGlobal('navigator', {
+      vibrate: nativeVibrate,
+      userActivation: { hasBeenActive: true },
+    });
+
+    const engine = new AudioEngine({
+      audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+      storage,
+    });
+
+    expect(engine.isVibrationEnabled()).toBe(true);
+    expect(engine.vibrationEnabled).toBe(true);
+
+    engine.playDollopTap(0);
+    expect(nativeVibrate).toHaveBeenCalledTimes(1);
+
+    // Turning vibration off suppresses all haptics while audio remains unmuted
+    nativeVibrate.mockClear();
+    engine.setVibrationEnabled(false);
+    expect(engine.isVibrationEnabled()).toBe(false);
+    expect(storage.getItem('splotch:audio:vibration')).toBe('false');
+
+    engine.playDollopTap(1);
+    engine.playTossHalf();
+    engine.playSubmitStamp();
+    engine.playReveal(100);
+    expect(nativeVibrate).not.toHaveBeenCalled();
+
+    engine.destroy();
+
+    // Restores persisted vibration setting on reload
+    const reloaded = new AudioEngine({
+      audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+      storage,
+    });
+    expect(reloaded.isVibrationEnabled()).toBe(false);
+    reloaded.playDollopTap(2);
+    expect(nativeVibrate).not.toHaveBeenCalled();
+
+    reloaded.setVibrationEnabled(true);
+    reloaded.playDollopTap(2);
+    expect(nativeVibrate).toHaveBeenCalledWith(12);
+    reloaded.destroy();
   });
 });

@@ -57,7 +57,11 @@ export interface StorageLike {
 
 export interface AudioEngineOptions {
   storageKey?: string;
+  volumeStorageKey?: string;
+  vibrationStorageKey?: string;
   initialMuted?: boolean;
+  initialVolume?: number;
+  initialVibrationEnabled?: boolean;
   hapticsEnabled?: boolean;
   masterVolume?: number;
   audioContextCtor?: AudioContextConstructor | null;

@@ -96,6 +96,7 @@ export const PALETTE: readonly PigmentDef[] = [
 export const PIGMENT_IDS: readonly PigmentId[] = PALETTE.map((p) => p.id);
 export const PIGMENT_COUNT = PALETTE.length;
 export const MAX_CLASSIC_VOLUME = 10;
+export const MIN_TOSS_VOLUME = 1.0;
 export const VOLUME_EPSILON = 1e-6;
 
 export const PIGMENT_BY_ID: Readonly<Record<PigmentId, PigmentDef>> = Object.fromEntries(
@@ -179,6 +180,25 @@ export function isEmptyMix(mixOrAmounts: PigmentMix | Partial<PigmentAmounts>): 
   return totalVolume(mixOrAmounts) <= VOLUME_EPSILON;
 }
 
+export function canTossHalf(mixOrAmounts: PigmentMix | Partial<PigmentAmounts>): boolean {
+  return totalVolume(mixOrAmounts) >= MIN_TOSS_VOLUME - VOLUME_EPSILON;
+}
+
+export function formatDabCount(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '0';
+  if (amount < 0.1) return '<0.1';
+  const nearestInt = Math.round(amount);
+  if (Math.abs(amount - nearestInt) < 1e-6) {
+    return String(nearestInt);
+  }
+  const roundedTenths = Math.round(amount * 10) / 10;
+  const roundedInt = Math.round(roundedTenths);
+  if (Math.abs(roundedTenths - roundedInt) < 1e-6) {
+    return String(roundedInt);
+  }
+  return roundedTenths.toFixed(1);
+}
+
 export function canAddDab(mix: PigmentMix, delta = 1.0): boolean {
   if (!Number.isFinite(delta) || delta <= 0) return false;
   if (mix.mode === 'classic_10dab') {
@@ -237,7 +257,7 @@ export function addDab(mix: PigmentMix, pigmentId: PigmentId, delta = 1.0): Pigm
 }
 
 export function tossHalf(mix: PigmentMix): PigmentMix {
-  if (isEmptyMix(mix)) {
+  if (!canTossHalf(mix)) {
     return mix;
   }
   const action: SlabAction = { type: 'TOSS_HALF' };

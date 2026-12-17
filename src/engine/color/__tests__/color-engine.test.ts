@@ -1,20 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import spectral from 'spectral.js';
 import {
+  COACHING_QUIPS,
   MAX_CLASSIC_VOLUME,
+  MIN_TOSS_VOLUME,
   PALETTE,
   PIGMENT_COUNT,
   PIGMENT_IDS,
   addDab,
+  canTossHalf,
   ciede2000,
   clear,
   colorToOKLCh,
   createEmptyAmounts,
   createPigmentMix,
   deltaE00,
+  formatDabCount,
   generateTargetBatch,
   generateTargetColor,
   getArtistCoaching,
+  getCoachingQuip,
+  getCoachingQuipTier,
   getNormalizedRatios,
   getScoreTier,
   hexToSRGB,
@@ -254,17 +259,43 @@ describe('CIEDE2000 reference vectors, scoring curve & OKLCH coaching', () => {
     expect(coaching.callouts.every((c) => c.axis !== 'hue')).toBe(true);
   });
 
-  it('produces at most 2 ranked plain-language callouts and handles spot-on matches', () => {
+  it('produces at most 2 ranked plain-language callouts and handles spot-on matches with witty studio quips', () => {
     const target = '#3A8D5E';
     const spotOn = getArtistCoaching(target, target);
     expect(spotOn.isSpotOn).toBe(true);
     expect(spotOn.callouts).toHaveLength(0);
-    expect(spotOn.summary).toContain('Spot on');
+    expect(spotOn.summary).toBeTruthy();
+    expect(COACHING_QUIPS.perfect).toContain(spotOn.summary);
+    expect(spotOn.summary).not.toContain('indistinguishable to most eyes');
+
+    // Deterministic for same target + score (never flickers on re-render)
+    expect(getArtistCoaching(target, target).summary).toBe(spotOn.summary);
+
+    // Varied across different target hexes
+    const quips = new Set(
+      ['#3A8D5E', '#1C3B47', '#D4A373', '#B81D65', '#E23828', '#5A2C6B', '#F7E225', '#0B4C8C'].map(
+        (hex) => getArtistCoaching(hex, hex).summary,
+      ),
+    );
+    expect(quips.size).toBeGreaterThanOrEqual(4);
+
+    // All 5 tiers have 10-12 distinct lines
+    for (const tier of ['perfect', 'master', 'close', 'solid', 'wild'] as const) {
+      expect(COACHING_QUIPS[tier].length).toBeGreaterThanOrEqual(10);
+      expect(new Set(COACHING_QUIPS[tier]).size).toBe(COACHING_QUIPS[tier].length);
+    }
+    expect(getCoachingQuipTier(99.5)).toBe('perfect');
+    expect(getCoachingQuipTier(97.0)).toBe('master');
+    expect(getCoachingQuipTier(90.0)).toBe('close');
+    expect(getCoachingQuipTier(78.0)).toBe('solid');
+    expect(getCoachingQuipTier(42.0)).toBe('wild');
+    expect(COACHING_QUIPS.wild).toContain(getCoachingQuip('#123456', 12.3));
 
     // Dark, muted, warm mix vs bright vivid green target -> all 3 axes could fire, capped at 2
     const offMix = '#4A3832';
     const coaching = getArtistCoaching(offMix, target);
     expect(coaching.isSpotOn).toBe(false);
+    expect(coaching.summary).toBeTruthy();
     expect(coaching.callouts.length).toBeGreaterThan(0);
     expect(coaching.callouts.length).toBeLessThanOrEqual(2);
     if (coaching.callouts.length === 2) {
@@ -287,8 +318,8 @@ describe('3-stage <=10-dab recipe solver & reachable target generator', () => {
 
   it('recovers reachable targets accurately and runs well under the 20ms budget', () => {
     // Warm up JIT with 2 solves before timing benchmark
-    solveRecipe(generateTargetColor({ seed: 100 }).color);
-    solveRecipe(generateTargetColor({ seed: 101 }).color);
+    solveRecipe(generateTargetColor({ seed: 100 }).hex);
+    solveRecipe(generateTargetColor({ seed: 101 }).hex);
 
     const targets = generateTargetBatch(20, { seed: 20261217, maxDabs: 8 });
     const timings: number[] = [];
@@ -304,9 +335,11 @@ describe('3-stage <=10-dab recipe solver & reachable target generator', () => {
       expect(result.deltaE).toBeLessThan(2.0);
       expect(result.score).toBeGreaterThan(93);
 
-      // Verify canonical spectral.mix() agreement
-      const reMixed = mixPigments(result.amounts)!;
-      expect(deltaE00(reMixed, new spectral.Color(target.hex))).toBeCloseTo(result.deltaE, 8);
+      // Verify canonical player-scoring parity (exact === deltaE and score)
+      const reMixedHex = mixPigmentsToHex(result.amounts)!;
+      const playerCoaching = getArtistCoaching(reMixedHex, target.hex);
+      expect(playerCoaching.deltaE).toBe(result.deltaE);
+      expect(playerCoaching.score).toBe(result.score);
     }
 
     timings.sort((a, b) => a - b);
@@ -347,43 +380,78 @@ describe('3-stage <=10-dab recipe solver & reachable target generator', () => {
 });
 
 describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 60+ solver stress', () => {
-  it('maintains exact ratios across 4 consecutive tossHalf calls and collapses sub-epsilon residuals cleanly', () => {
+  it('enforces MIN_TOSS_VOLUME floor so repeated tossHalf never drops below 0.5 dabs or formats as x0', () => {
+    expect(MIN_TOSS_VOLUME).toBe(1.0);
+
+    // 4-dab mix: 4 -> 2 -> 1 -> 0.5 -> blocked no-op at 0.5
     let mix = createPigmentMix('classic_10dab');
-    mix = addDab(mix, 'phthalo_blue', 1);
-    for (let i = 0; i < 4; i++) {
-      mix = tossHalf(mix);
-    }
-    expect(mix.amounts.phthalo_blue).toBeCloseTo(0.0625, 12);
+    mix = addDab(mix, 'titanium_white', 1);
+    mix = addDab(mix, 'mars_black', 1);
+    mix = addDab(mix, 'yellow_ochre', 1);
+    mix = addDab(mix, 'cadmium_red', 1);
+
+    expect(canTossHalf(mix)).toBe(true);
+    mix = tossHalf(mix); // 2.0
+    expect(totalVolume(mix)).toBeCloseTo(2.0, 10);
+    expect(canTossHalf(mix)).toBe(true);
+
+    mix = tossHalf(mix); // 1.0
+    expect(totalVolume(mix)).toBeCloseTo(1.0, 10);
+    expect(canTossHalf(mix)).toBe(true);
+
+    mix = tossHalf(mix); // 0.5
+    expect(totalVolume(mix)).toBeCloseTo(0.5, 10);
+    expect(mix.amounts.titanium_white).toBeCloseTo(0.125, 10);
+    expect(canTossHalf(mix)).toBe(false);
+
+    // Further tossHalf calls are strict no-ops (no history entry, no drop below 0.5)
+    const beforeBlocked = mix;
+    mix = tossHalf(mix);
+    expect(mix).toBe(beforeBlocked);
+    expect(totalVolume(mix)).toBeCloseTo(0.5, 10);
     expect(isEmptyMix(mix)).toBe(false);
     expect(mixPigments(mix)).not.toBeNull();
     expect(mixPigmentsFastXYZ(mix)).not.toBeNull();
 
-    for (let i = 0; i < 9; i++) {
-      mix = addDab(mix, 'titanium_white', 1);
-    }
-    const ratios = getNormalizedRatios(mix);
-    expect(ratios.titanium_white / ratios.phthalo_blue).toBeCloseTo(144, 6);
+    // Undoing the 0.5 tossHalf restores 1.0 cleanly
+    const restored = undo(mix);
+    expect(totalVolume(restored)).toBeCloseTo(1.0, 10);
+    expect(canTossHalf(restored)).toBe(true);
 
-    // 20 consecutive tossHalf calls on a 1-dab mix collapses cleanly to exact 0 (no zombie residual)
-    let tiny = addDab(createPigmentMix('classic_10dab'), 'cadmium_red', 1);
-    for (let i = 0; i < 20; i++) {
-      tiny = tossHalf(tiny);
-    }
-    expect(isEmptyMix(tiny)).toBe(true);
-    expect(totalVolume(tiny)).toBe(0);
-    expect(tiny.amounts.cadmium_red).toBe(0);
-    expect(mixPigments(tiny)).toBeNull();
-    expect(mixPigmentsFastXYZ(tiny)).toBeNull();
+    // formatDabCount never formats any non-zero pigment amount as "0" or "0.0"
+    expect(formatDabCount(0)).toBe('0');
+    expect(formatDabCount(-1)).toBe('0');
+    expect(formatDabCount(Number.NaN)).toBe('0');
+    expect(formatDabCount(0.001)).toBe('<0.1');
+    expect(formatDabCount(0.04)).toBe('<0.1');
+    expect(formatDabCount(0.09)).toBe('<0.1');
+    expect(formatDabCount(0.125)).toBe('0.1');
+    expect(formatDabCount(0.25)).toBe('0.3');
+    expect(formatDabCount(0.5)).toBe('0.5');
+    expect(formatDabCount(1)).toBe('1');
+    expect(formatDabCount(1.5)).toBe('1.5');
+    expect(formatDabCount(3.0)).toBe('3');
+  });
 
-    // Adding a new dab after collapse has zero ghost contamination from cadmium_red
-    const fresh = addDab(tiny, 'titanium_white', 1);
-    expect(fresh.amounts.cadmium_red).toBe(0);
-    expect(getNormalizedRatios(fresh).titanium_white).toBe(1);
+  it('guarantees bit-for-bit === score and deltaE parity between player mix and solveRecipe (Inkwell regression)', () => {
+    const inkwellRecipe = { mars_black: 3, phthalo_blue: 2, cadmium_red: 1 };
+    const inkwellHex = mixPigmentsToHex(inkwellRecipe)!;
 
-    // Undoing the collapsing tossHalf restores the exact 2^-19 volume
-    const restored = undo(tiny);
-    expect(isEmptyMix(restored)).toBe(false);
-    expect(restored.amounts.cadmium_red).toBeCloseTo(Math.pow(0.5, 19), 12);
+    const optimal = solveRecipe(inkwellHex, { maxDabs: 10 });
+    const playerMixHex = mixPigmentsToHex(optimal.amounts)!;
+    const playerCoaching = getArtistCoaching(playerMixHex, inkwellHex);
+
+    expect(optimal.deltaE).toBe(playerCoaching.deltaE);
+    expect(optimal.score).toBe(playerCoaching.score);
+    expect(optimal.score).toBe(100);
+    expect(optimal.deltaE).toBe(0);
+
+    // Also verify spectral.Color target overload stays in exact === parity
+    const spectralTarget = mixPigments(inkwellRecipe)!;
+    const optimalSpectral = solveRecipe(spectralTarget, { maxDabs: 10 });
+    const reMixedSpectral = mixPigments(optimalSpectral.amounts)!;
+    expect(deltaE00(reMixedSpectral, spectralTarget)).toBe(optimalSpectral.deltaE);
+    expect(scoreFromDeltaE(deltaE00(reMixedSpectral, spectralTarget))).toBe(optimalSpectral.score);
   });
 
   it('keeps isEmptyMix, mixPigments, and mixPigmentsFastXYZ consistent on small multi-pigment volumes', () => {

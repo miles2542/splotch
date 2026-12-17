@@ -25,7 +25,12 @@ import type {
 } from './types';
 
 const DEFAULT_STORAGE_KEY = 'splotch:audio:muted';
-const DEFAULT_MASTER_VOLUME = 0.85;
+const DEFAULT_VOLUME_STORAGE_KEY = 'splotch:audio:volume';
+const DEFAULT_VIBRATION_STORAGE_KEY = 'splotch:audio:vibration';
+export const DEFAULT_MASTER_VOLUME = 0.85;
+// +7.6 dB studio output boost so mobile speaker playback at 50% device volume is crisp and audible,
+// while the master DynamicsCompressorNode soft-limits peaks cleanly even at volume = 1.0.
+export const STUDIO_OUTPUT_BOOST = 2.4;
 
 function getDefaultAudioContextCtor(): AudioContextConstructor | null {
   if (typeof globalThis === 'undefined') return null;
@@ -79,13 +84,15 @@ function configureIosAudioSession(): void {
 
 export class AudioEngine {
   private readonly storageKey: string;
+  private readonly volumeStorageKey: string;
+  private readonly vibrationStorageKey: string;
   private readonly storage: StorageLike | null;
   private readonly audioContextCtor: AudioContextConstructor | null;
   private readonly vibrateFn: ((pattern: HapticPattern) => boolean) | null;
-  private readonly hapticsEnabled: boolean;
-  private readonly masterVolume: number;
 
   private _muted: boolean;
+  private _volume: number;
+  private _vibrationEnabled: boolean;
   private _destroyed = false;
 
   private ctx: AudioContext | null = null;
@@ -118,6 +125,8 @@ export class AudioEngine {
 
   constructor(options: AudioEngineOptions = {}) {
     this.storageKey = options.storageKey ?? DEFAULT_STORAGE_KEY;
+    this.volumeStorageKey = options.volumeStorageKey ?? DEFAULT_VOLUME_STORAGE_KEY;
+    this.vibrationStorageKey = options.vibrationStorageKey ?? DEFAULT_VIBRATION_STORAGE_KEY;
     this.storage =
       options.storage === undefined ? getDefaultStorage() : options.storage;
     this.audioContextCtor =
@@ -126,18 +135,30 @@ export class AudioEngine {
         : options.audioContextCtor;
     this.vibrateFn =
       options.vibrate === undefined ? getDefaultVibrate() : options.vibrate;
-    this.hapticsEnabled = options.hapticsEnabled ?? true;
-    this.masterVolume = Math.min(
-      Math.max(options.masterVolume ?? DEFAULT_MASTER_VOLUME, 0),
-      1,
-    );
 
-    const persistedMuted = this.readPersistedMuted();
+    const persistedMuted = this.readPersistedBoolean(this.storageKey);
     this._muted = persistedMuted ?? options.initialMuted ?? false;
+
+    const persistedVolume = this.readPersistedVolume();
+    const rawVolume =
+      persistedVolume ?? options.initialVolume ?? options.masterVolume ?? DEFAULT_MASTER_VOLUME;
+    this._volume = Number.isFinite(rawVolume) ? Math.min(Math.max(rawVolume, 0), 1) : DEFAULT_MASTER_VOLUME;
+
+    const persistedVibration = this.readPersistedBoolean(this.vibrationStorageKey);
+    this._vibrationEnabled =
+      persistedVibration ?? options.initialVibrationEnabled ?? options.hapticsEnabled ?? true;
   }
 
   get muted(): boolean {
     return this._muted;
+  }
+
+  get volume(): number {
+    return this._volume;
+  }
+
+  get vibrationEnabled(): boolean {
+    return this._vibrationEnabled;
   }
 
   get isUnlocked(): boolean {
@@ -148,17 +169,52 @@ export class AudioEngine {
     return this._destroyed;
   }
 
+  getVolume(): number {
+    return this._volume;
+  }
+
+  setVolume(v: number): void {
+    if (!Number.isFinite(v)) return;
+    const clamped = Math.min(Math.max(v, 0), 1);
+    this._volume = clamped;
+    this.writePersistedVolume(clamped);
+
+    if (this._destroyed) return;
+    if (clamped <= 0) {
+      this.knifeScrape?.stop();
+    }
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(
+        this.computeEffectiveMasterGain(),
+        this.ctx.currentTime,
+        0.02,
+      );
+    }
+  }
+
+  isVibrationEnabled(): boolean {
+    return this._vibrationEnabled;
+  }
+
+  setVibrationEnabled(enabled: boolean): void {
+    this._vibrationEnabled = Boolean(enabled);
+    this.writePersistedBoolean(this.vibrationStorageKey, this._vibrationEnabled);
+  }
+
   setMuted(muted: boolean): void {
     this._muted = muted;
-    this.writePersistedMuted(muted);
+    this.writePersistedBoolean(this.storageKey, muted);
 
     if (this._destroyed) return;
     if (muted) {
       this.knifeScrape?.stop();
     }
     if (this.ctx && this.masterGain) {
-      const target = muted ? SILENT_GAIN : this.masterVolume;
-      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(
+        this.computeEffectiveMasterGain(),
+        this.ctx.currentTime,
+        0.02,
+      );
     }
   }
 
@@ -184,14 +240,14 @@ export class AudioEngine {
       }
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this._muted ? SILENT_GAIN : this.masterVolume;
+      this.masterGain.gain.value = this.computeEffectiveMasterGain();
 
       this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -10;
-      this.compressor.knee.value = 18;
-      this.compressor.ratio.value = 4;
-      this.compressor.attack.value = 0.003;
-      this.compressor.release.value = 0.12;
+      this.compressor.threshold.value = -6;
+      this.compressor.knee.value = 10;
+      this.compressor.ratio.value = 8;
+      this.compressor.attack.value = 0.002;
+      this.compressor.release.value = 0.1;
 
       this.masterGain.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
@@ -476,8 +532,13 @@ export class AudioEngine {
     return true;
   }
 
+  private computeEffectiveMasterGain(): number {
+    if (this._muted || this._volume <= 0) return SILENT_GAIN;
+    return this._volume * STUDIO_OUTPUT_BOOST;
+  }
+
   private triggerHaptic(pattern: HapticPattern): void {
-    if (!this.hapticsEnabled || this._muted || !this.vibrateFn) return;
+    if (!this._vibrationEnabled || this._muted || !this.vibrateFn) return;
     try {
       this.vibrateFn(pattern);
     } catch {
@@ -501,10 +562,10 @@ export class AudioEngine {
     document.removeEventListener('touchstart', this.onUserGesture);
   }
 
-  private readPersistedMuted(): boolean | null {
+  private readPersistedBoolean(key: string): boolean | null {
     if (!this.storage) return null;
     try {
-      const raw = this.storage.getItem(this.storageKey);
+      const raw = this.storage.getItem(key);
       if (raw === 'true' || raw === '1') return true;
       if (raw === 'false' || raw === '0') return false;
       return null;
@@ -513,10 +574,32 @@ export class AudioEngine {
     }
   }
 
-  private writePersistedMuted(muted: boolean): void {
+  private writePersistedBoolean(key: string, value: boolean): void {
     if (!this.storage) return;
     try {
-      this.storage.setItem(this.storageKey, muted ? 'true' : 'false');
+      this.storage.setItem(key, value ? 'true' : 'false');
+    } catch {
+      // Ignore storage quota / private-mode SecurityError.
+    }
+  }
+
+  private readPersistedVolume(): number | null {
+    if (!this.storage) return null;
+    try {
+      const raw = this.storage.getItem(this.volumeStorageKey);
+      if (raw === null || raw.trim() === '') return null;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return null;
+      return Math.min(Math.max(parsed, 0), 1);
+    } catch {
+      return null;
+    }
+  }
+
+  private writePersistedVolume(volume: number): void {
+    if (!this.storage) return;
+    try {
+      this.storage.setItem(this.volumeStorageKey, String(volume));
     } catch {
       // Ignore storage quota / private-mode SecurityError.
     }

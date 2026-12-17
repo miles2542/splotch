@@ -1,4 +1,8 @@
-export { AudioEngine } from './AudioEngine';
+export {
+  AudioEngine,
+  DEFAULT_MASTER_VOLUME,
+  STUDIO_OUTPUT_BOOST,
+} from './AudioEngine';
 export {
   KnifeScrapeSynth,
   SCRAPE_DEADZONE_PX_PER_MS,
