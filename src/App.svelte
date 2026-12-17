@@ -3,6 +3,7 @@
   import {
     addDab,
     canAddDab,
+    canTossHalf,
     clearMix,
     createPigmentMix,
     getArtistCoaching,
@@ -103,12 +104,11 @@
 
   const volume = $derived(totalVolume(mix));
   const isEmpty = $derived(isEmptyMix(mix));
-  const dabCount = $derived(
-    mix.history.reduce((acc, a) => (a.type === 'ADD_DAB' ? acc + 1 : a.type === 'CLEAR' ? 0 : acc), 0),
-  );
   const isTrayFull = $derived(!canAddDab(mix, 1.0) && !isFinishing && !isReplayingOptimal);
   const canDab = $derived(canAddDab(mix, 1.0) && !isFinishing && !isReplayingOptimal);
   const closenessArc = $derived(computeClosenessArc(mix.history, target.hex));
+  const canToss = $derived(isBlended && canTossHalf(mix));
+  const belowTossMin = $derived(!isEmpty && isBlended && !canTossHalf(mix));
   const surfaceHex = $derived(
     getIslandSurfaceHex(persisted.settings.theme, persisted.settings.darkMat),
   );
@@ -118,8 +118,14 @@
   let unmountAudio: (() => void) | null = null;
 
   onMount(() => {
-    unmountAudio = mountAudioEngine({ initialMuted: persisted.settings.muted });
+    unmountAudio = mountAudioEngine({
+      initialMuted: persisted.settings.muted,
+      initialVolume: persisted.settings.volume,
+      initialVibrationEnabled: persisted.settings.vibrationEnabled,
+    });
     audioBridge.setMuted(persisted.settings.muted);
+    audioBridge.setVolume(persisted.settings.volume);
+    audioBridge.setVibrationEnabled(persisted.settings.vibrationEnabled);
   });
 
   onDestroy(() => {
@@ -273,11 +279,11 @@
         tubeSqueezeEvent = null;
       }
       tubeSqueezeTimer = null;
-    }, 360);
+    }, 430);
 
     const triggerPlop = setTimeout(() => {
       spawnSlabPlop(hex, normX, normY);
-    }, 135);
+    }, 185);
     dropTimers.push(triggerPlop);
   }
 
@@ -342,7 +348,7 @@
   }
 
   function handleTossHalf() {
-    if (isEmpty || dabCount === 0 || !isBlended || isFinishing || isReplayingOptimal) return;
+    if (!canToss || isFinishing || isReplayingOptimal) return;
     audioBridge.unlock();
     activeToast = null;
 
@@ -484,7 +490,7 @@
                 if (myToken !== replayToken) return;
                 isReplayingOptimal = false;
                 showBreakdown = true;
-              }, 520),
+              }, 850),
             );
           });
       }, swirlStartMs),
@@ -512,6 +518,26 @@
       audioBridge.onButtonTap();
     }
   }
+
+  function handleChangeVolume(volume: number) {
+    const clamped = Math.min(Math.max(volume, 0), 1);
+    audioBridge.setVolume(clamped);
+    updateSettings({ volume: clamped });
+  }
+
+  function handlePreviewVolume() {
+    audioBridge.unlock();
+    audioBridge.onButtonTap();
+  }
+
+  function handleToggleVibration(vibrationEnabled: boolean) {
+    audioBridge.setVibrationEnabled(vibrationEnabled);
+    updateSettings({ vibrationEnabled });
+    if (vibrationEnabled) {
+      audioBridge.unlock();
+      audioBridge.onButtonTap();
+    }
+  }
 </script>
 
 <main
@@ -526,6 +552,8 @@
     darkMat={persisted.settings.darkMat}
     handedness={persisted.settings.handedness}
     muted={persisted.settings.muted}
+    volume={persisted.settings.volume}
+    vibrationEnabled={persisted.settings.vibrationEnabled}
     {swatchCount}
     onSelectMode={handleSelectMode}
     onOpenSwatchbook={() => (showSwatchbook = true)}
@@ -533,6 +561,9 @@
     onToggleDarkMat={handleToggleDarkMat}
     onToggleHandedness={handleToggleHandedness}
     onToggleMuted={handleToggleMuted}
+    onChangeVolume={handleChangeVolume}
+    onPreviewVolume={handlePreviewVolume}
+    onToggleVibration={handleToggleVibration}
   />
 
   <section
@@ -571,7 +602,8 @@
 
   <ActionBar
     canUndo={mix.history.length > 0}
-    canTossHalf={!isEmpty && dabCount > 0 && isBlended}
+    canTossHalf={canToss}
+    {belowTossMin}
     canDone={!isEmpty}
     busy={isFinishing || isReplayingOptimal}
     onUndo={handleUndo}

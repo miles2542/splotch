@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { MAX_CLASSIC_VOLUME } from '../engine/color';
+  import { onDestroy } from 'svelte';
+  import { formatDabCount, MAX_CLASSIC_VOLUME } from '../engine/color';
+  import { audioBridge } from '../lib/audioBridge';
+  import { inspectTargetColor } from '../lib/colorInspector';
   import type { ActiveTarget } from '../lib/gameState';
   import { getCachedTintedSprite, tintStudioSprite } from '../lib/pigmentTint';
   import { SWATCH_VARIANTS } from '../lib/studioAssets';
@@ -56,11 +59,84 @@
     };
   });
 
-  const formattedVolume = $derived(
-    Math.abs(volume - Math.round(volume)) < 0.05
-      ? String(Math.round(volume))
-      : volume.toFixed(1),
-  );
+  const formattedVolume = $derived(formatDabCount(volume));
+
+  const inspection = $derived(inspectTargetColor(target.hex));
+
+  let inspectorOpen = $state(false);
+  let copyDone = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastTriggerEl: HTMLButtonElement | null = null;
+
+  onDestroy(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+  });
+
+  function toggleInspector(ev: MouseEvent) {
+    audioBridge.onButtonTap();
+    if (inspectorOpen) {
+      closeInspector(true);
+    } else {
+      lastTriggerEl = ev.currentTarget as HTMLButtonElement;
+      copyDone = false;
+      inspectorOpen = true;
+    }
+  }
+
+  function closeInspector(restoreFocus = false) {
+    if (!inspectorOpen) return;
+    inspectorOpen = false;
+    if (restoreFocus) {
+      lastTriggerEl?.focus();
+    }
+  }
+
+  function handleWindowKeyDown(ev: KeyboardEvent) {
+    if (ev.key === 'Escape' && inspectorOpen) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeInspector(true);
+    }
+  }
+
+  async function handleCopyHex() {
+    audioBridge.onButtonTap();
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(inspection.hex);
+        ok = true;
+      }
+    } catch {
+      // Fallback below
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = inspection.hex;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      copyDone = true;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyDone = false;
+      }, 1600);
+    }
+  }
+
+  function preventContextMenu(ev: MouseEvent) {
+    ev.preventDefault();
+  }
 
   const pips = $derived(
     Array.from({ length: MAX_CLASSIC_VOLUME }, (_, idx) => {
@@ -70,12 +146,32 @@
   );
 </script>
 
+<svelte:window onkeydown={handleWindowKeyDown} />
+
+<button
+  type="button"
+  aria-label="Close target color inspector"
+  tabindex={inspectorOpen ? 0 : -1}
+  data-open={inspectorOpen ? 'true' : 'false'}
+  class="studio-backdrop fixed inset-0 z-30 bg-black/18 backdrop-blur-[1px]"
+  onclick={() => closeInspector(false)}
+></button>
+
 <div
-  class="flex items-center gap-3 px-3 py-2.5 sm:gap-3.5 sm:px-3.5"
+  class="relative z-[35] flex items-center gap-3 px-3 py-2.5 sm:gap-3.5 sm:px-3.5"
   style="border-bottom: 1px solid var(--island-hairline); color: var(--island-ink);"
 >
-  <!-- Linear-Light Tinted Photographic Impasto Smear Swatch (deterministic per round) -->
-  <div class="relative h-[58px] w-[100px] shrink-0 sm:h-[60px] sm:w-[112px]">
+  <!-- Linear-Light Tinted Photographic Impasto Smear Swatch (tappable inspector trigger) -->
+  <button
+    type="button"
+    aria-label="Inspect target color {target.colorName}"
+    aria-haspopup="dialog"
+    aria-expanded={inspectorOpen}
+    class="press-pill relative h-[58px] w-[100px] shrink-0 rounded-[14px] p-0 sm:h-[60px] sm:w-[112px]"
+    style="-webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
+    oncontextmenu={preventContextMenu}
+    onclick={toggleInspector}
+  >
     <div
       class="relative flex h-full w-full items-center justify-center drop-shadow-[0_2px_3px_rgba(0,0,0,0.18)]"
       role="img"
@@ -87,7 +183,9 @@
           alt=""
           data-target-swatch="true"
           class="h-full w-full select-none object-contain"
+          style="-webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
           draggable="false"
+          oncontextmenu={preventContextMenu}
         />
       {:else}
         <div
@@ -97,7 +195,7 @@
         ></div>
       {/if}
     </div>
-  </div>
+  </button>
 
   <!-- Right: Target Meta & 10-Pip Capacity Bar -->
   <div class="min-w-0 flex-1">
@@ -120,9 +218,18 @@
       {/if}
     </div>
 
-    <h1 class="truncate font-display text-[21px] font-black leading-tight tracking-[-0.015em]">
-      {target.colorName}
-    </h1>
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      aria-expanded={inspectorOpen}
+      aria-label="Inspect target color {target.colorName}"
+      class="press-pill block max-w-full rounded-md text-left"
+      onclick={toggleInspector}
+    >
+      <h1 class="truncate font-display text-[21px] font-black leading-tight tracking-[-0.015em]">
+        {target.colorName}
+      </h1>
+    </button>
 
     <!-- 10-Pip Dab Capacity Bar -->
     {#key fullShakeKey}
@@ -150,5 +257,63 @@
         </span>
       </div>
     {/key}
+  </div>
+
+  <!-- Warm-Ceramic Target Color Inspector Popover -->
+  <div
+    role="dialog"
+    aria-label="Target Color Inspector"
+    aria-hidden={!inspectorOpen}
+    inert={!inspectorOpen}
+    data-open={inspectorOpen ? 'true' : 'false'}
+    class="studio-popover studio-popover-left absolute left-3 top-[calc(100%+6px)] z-50 w-[min(316px,calc(100%-24px))] rounded-[20px] p-3.5"
+    style="color: var(--studio-ink);"
+  >
+    <div class="flex items-center justify-between gap-2.5">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <span
+          class="h-8 w-8 shrink-0 rounded-full border shadow-xs"
+          style="background-color: {inspection.hex}; border-color: var(--studio-border);"
+        ></span>
+        <div class="min-w-0">
+          <div class="truncate font-display text-[15px] font-black leading-tight">
+            {target.colorName}
+          </div>
+          <div class="font-meta text-[12px] font-bold tracking-[0.03em] tabular-nums opacity-70">
+            {inspection.hex}
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        class="tactile-btn h-8 min-w-[68px] shrink-0 rounded-full px-2.5 text-[11.5px]"
+        onclick={handleCopyHex}
+      >
+        {copyDone ? 'Copied!' : 'Copy'}
+      </button>
+    </div>
+
+    <div
+      class="mt-3 space-y-1.5 rounded-[14px] border px-3 py-2 font-meta text-[12px] tabular-nums"
+      style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline);"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[10.5px] font-bold uppercase tracking-[0.06em] opacity-60">RGB</span>
+        <span class="font-semibold">{inspection.rgbText}</span>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[10.5px] font-bold uppercase tracking-[0.06em] opacity-60">HSL</span>
+        <span class="font-semibold">{inspection.hslText}</span>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[10.5px] font-bold uppercase tracking-[0.06em] opacity-60">OKLCH</span>
+        <span class="font-semibold">{inspection.oklchText}</span>
+      </div>
+    </div>
+
+    <p class="mt-2.5 text-[12px] font-medium italic leading-snug opacity-75">
+      {inspection.profile}
+    </p>
   </div>
 </div>

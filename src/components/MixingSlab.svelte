@@ -377,10 +377,10 @@
           <!-- Glistening paint drop extruding directly out of the threaded nozzle orifice -->
           <span
             class="animate-nozzle-bead absolute left-0 top-0 block h-6 w-5 rounded-full will-change-transform"
-            style="background: radial-gradient(circle at 34% 28%, rgba(255,255,255,0.52) 0%, {tubeSqueezeEvent.hex} 34%, {tubeSqueezeEvent.hex} 76%, rgba(0,0,0,0.2) 100%); box-shadow: 0 2px 5px rgba(0,0,0,0.22);"
+            style="background: radial-gradient(circle at 34% 26%, rgba(255,255,255,0.58) 0%, {tubeSqueezeEvent.hex} 34%, {tubeSqueezeEvent.hex} 76%, rgba(0,0,0,0.22) 100%); box-shadow: 0 2px 6px rgba(0,0,0,0.24);"
           ></span>
-          <!-- Crinkled silver aluminum tube tip swooping in & retracting -->
-          <div class="animate-tube-squeeze will-change-transform">
+          <!-- Crinkled silver aluminum tube tip gliding in along 45° axis, squeezing, and retracting -->
+          <div class="animate-tube-squeeze will-change-transform" style="transform-origin: 0 0;">
             <img
               src={STUDIO_ASSETS.tubeTip}
               alt=""

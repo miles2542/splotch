@@ -246,6 +246,60 @@ a:focus-visible,
   transform: scale(0.97);
 }
 
+/* Tactile Studio Volume Slider */
+.studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--cta-bg) 0%,
+    var(--cta-bg) var(--slider-pct, 85%),
+    var(--studio-surface-muted) var(--slider-pct, 85%),
+    var(--studio-surface-muted) 100%
+  );
+  border: 1px solid var(--studio-hairline);
+  outline: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background-color: var(--btn-bg);
+  border: 2px solid var(--cta-bg);
+  box-shadow:
+    0 1px 2px rgba(42, 35, 28, 0.14),
+    0 2px 6px -1px rgba(42, 35, 28, 0.18);
+  transition: transform 130ms var(--ease-out);
+}
+
+.studio-slider:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+.studio-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background-color: var(--btn-bg);
+  border: 2px solid var(--cta-bg);
+  box-shadow:
+    0 1px 2px rgba(42, 35, 28, 0.14),
+    0 2px 6px -1px rgba(42, 35, 28, 0.18);
+  transition: transform 130ms var(--ease-out);
+}
+
+.studio-slider:focus-visible {
+  outline: 2px solid var(--studio-ink);
+  outline-offset: 4px;
+}
+
 /* Pigment dollop tactile press & touch-gated hover */
 .dollop-btn {
   touch-action: manipulation;
@@ -537,74 +591,82 @@ a:focus-visible,
 @keyframes tube-squeeze-swoop {
   0% {
     opacity: 0;
-    transform: translate3d(44px, -40px, 0) rotate(14deg) scale(0.86);
+    transform: translate3d(44px, -44px, 0) rotate(8deg) scale(0.9);
   }
   26% {
     opacity: 1;
-    transform: translate3d(3px, -10px, 0) rotate(0deg) scale(1);
+    transform: translate3d(2px, -2px, 0) rotate(0deg) scale(1, 1);
   }
-  50% {
+  44% {
     opacity: 1;
-    transform: translate3d(1px, -7px, 0) rotate(-3.5deg) scale(0.96, 1.03);
+    transform: translate3d(0, 0, 0) rotate(-1.5deg) scale(0.95, 1.04);
   }
-  72% {
-    opacity: 0.96;
-    transform: translate3d(12px, -16px, 0) rotate(4deg) scale(0.98);
+  58% {
+    opacity: 1;
+    transform: translate3d(1px, -1px, 0) rotate(-0.5deg) scale(0.97, 1.02);
+  }
+  78% {
+    opacity: 0.94;
+    transform: translate3d(16px, -16px, 0) rotate(3.5deg) scale(0.98, 0.98);
   }
   100% {
     opacity: 0;
-    transform: translate3d(42px, -38px, 0) rotate(12deg) scale(0.88);
+    transform: translate3d(42px, -42px, 0) rotate(8deg) scale(0.9);
   }
 }
 
 .animate-tube-squeeze {
-  animation: tube-squeeze-swoop 350ms var(--ease-out) forwards;
+  animation: tube-squeeze-swoop 420ms var(--ease-out) forwards;
 }
 
 @keyframes nozzle-extrude-bead {
   0% {
     opacity: 0;
-    transform: translate(-50%, -88%) scale(0.35, 0.5);
+    transform: translate(-50%, -94%) scale(0.3, 0.42);
   }
-  28% {
+  30% {
     opacity: 0.98;
-    transform: translate(-50%, -72%) scale(0.76, 1.28);
+    transform: translate(-50%, -74%) scale(0.74, 1.24);
   }
-  68% {
+  62% {
     opacity: 1;
-    transform: translate(-50%, -44%) scale(1.06, 0.96);
+    transform: translate(-50%, -46%) scale(1.04, 0.98);
+  }
+  84% {
+    opacity: 0.86;
+    transform: translate(-50%, -50%) scale(1.18, 0.82);
   }
   100% {
     opacity: 0;
-    transform: translate(-50%, -50%) scale(1.22, 0.78);
+    transform: translate(-50%, -50%) scale(1.24, 0.78);
   }
 }
 
 .animate-nozzle-bead {
-  animation: nozzle-extrude-bead 230ms cubic-bezier(0.22, 0.9, 0.34, 1) 55ms both;
+  animation: nozzle-extrude-bead 265ms cubic-bezier(0.22, 0.9, 0.34, 1) 90ms both;
 }
 
 @keyframes plop-settle {
   0% {
-    opacity: 0.92;
-    transform: translate(-50%, -50%) scale(0.72, 1.18);
+    opacity: 0.94;
+    transform: translate(-50%, -50%) scale(0.7, 1.18);
   }
   38% {
     opacity: 0.88;
-    transform: translate(-50%, -50%) scale(1.22, 0.82);
+    transform: translate(-50%, -50%) scale(1.2, 0.84);
   }
   72% {
-    opacity: 0.48;
-    transform: translate(-50%, -50%) scale(0.97, 1.04);
+    opacity: 0.46;
+    transform: translate(-50%, -50%) scale(0.97, 1.03);
   }
   100% {
     opacity: 0;
-    transform: translate(-50%, -50%) scale(1.04, 0.98);
+    transform: translate(-50%, -50%) scale(1.03, 0.98);
   }
 }
 
 .animate-plop-settle {
-  animation: plop-settle 240ms var(--ease-out) forwards;
+  animation: plop-settle 250ms var(--ease-out) forwards;
 }
 
 /* Reduced motion: clean 160ms opacity crossfades, zero vestibular transform motion */

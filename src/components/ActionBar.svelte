@@ -4,6 +4,7 @@
   interface Props {
     canUndo: boolean;
     canTossHalf: boolean;
+    belowTossMin?: boolean;
     canDone: boolean;
     busy: boolean;
     onUndo: () => void;
@@ -15,6 +16,7 @@
   let {
     canUndo,
     canTossHalf,
+    belowTossMin = false,
     canDone,
     busy,
     onUndo,
@@ -121,12 +123,16 @@
     <span class="relative z-10 min-w-[38px] text-center whitespace-nowrap">{holdProgress > 0.25 ? 'Clear…' : 'Undo'}</span>
   </button>
 
-  <!-- ½ Toss Half (gated on true blend homogeneity) -->
+  <!-- ½ Toss Half (gated on blend homogeneity and >= 1.0 dab floor) -->
   <button
     type="button"
     class="tactile-btn h-12 flex-[1.32] gap-1 whitespace-nowrap rounded-full px-2.5 text-[14px] sm:gap-1.5 sm:px-3 sm:text-[15px]"
     disabled={!canTossHalf || busy}
-    title={canTossHalf ? 'Toss half the blended paint' : 'Swirl to blend before tossing half'}
+    title={canTossHalf
+      ? 'Toss half the blended paint'
+      : belowTossMin
+        ? 'Need at least 1 dab to toss half'
+        : 'Swirl to blend before tossing half'}
     onclick={onTossHalf}
   >
     <span class="font-meta text-[14px] font-bold sm:text-[15px]">½</span>

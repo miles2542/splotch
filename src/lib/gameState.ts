@@ -72,6 +72,8 @@ export interface SplotchSettings {
   darkMat: DarkMatMode;
   handedness: Handedness;
   muted: boolean;
+  volume: number;
+  vibrationEnabled: boolean;
   hasSeenOnboarding: boolean;
   playerName: string;
 }
@@ -234,6 +236,8 @@ export function createDefaultState(): PersistedSplotchState {
       darkMat: 'munsell_n5',
       handedness: 'right',
       muted: false,
+      volume: 0.85,
+      vibrationEnabled: true,
       hasSeenOnboarding: false,
       playerName: '',
     },
@@ -251,11 +255,23 @@ export function loadPersistedState(): PersistedSplotchState {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedSplotchState>;
     if (!parsed || typeof parsed !== 'object') return fallback;
+    const rawSettings = parsed.settings ?? ({} as Partial<SplotchSettings>);
+    const mergedVolume =
+      typeof rawSettings.volume === 'number' && Number.isFinite(rawSettings.volume)
+        ? Math.min(Math.max(rawSettings.volume, 0), 1)
+        : fallback.settings.volume;
+    const mergedVibration =
+      typeof rawSettings.vibrationEnabled === 'boolean'
+        ? rawSettings.vibrationEnabled
+        : fallback.settings.vibrationEnabled;
+
     return {
       version: 1,
       settings: {
         ...fallback.settings,
-        ...(parsed.settings ?? {}),
+        ...rawSettings,
+        volume: mergedVolume,
+        vibrationEnabled: mergedVibration,
       },
       dailyCompleted:
         parsed.dailyCompleted && typeof parsed.dailyCompleted === 'object'

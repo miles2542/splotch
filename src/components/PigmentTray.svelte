@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { PALETTE, type PigmentAmounts, type PigmentDef, type PigmentId } from '../engine/color';
+  import {
+    formatDabCount,
+    PALETTE,
+    type PigmentAmounts,
+    type PigmentDef,
+    type PigmentId,
+  } from '../engine/color';
   import { getCachedTintedSprite, tintStudioSprite } from '../lib/pigmentTint';
   import { DOLLOP_ROUND_VARIANTS } from '../lib/studioAssets';
 
@@ -72,10 +78,11 @@
   });
 
   function formatCount(amount: number): string {
-    if (Math.abs(amount - Math.round(amount)) < 0.05) {
-      return `×${Math.round(amount)}`;
-    }
-    return `×${amount.toFixed(1)}`;
+    return `×${formatDabCount(amount)}`;
+  }
+
+  function preventContextMenu(ev: MouseEvent) {
+    ev.preventDefault();
   }
 
   function handleTap(pigment: PigmentDef, index: number, ev?: MouseEvent) {
@@ -121,9 +128,10 @@
   <button
     type="button"
     class="dollop-btn group relative flex h-[54px] w-[54px] items-center justify-center rounded-full p-0 sm:h-[58px] sm:w-[58px]"
-    style="opacity: {disabled || full ? 0.45 : 1};"
+    style="opacity: {disabled || full ? 0.45 : 1}; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
     aria-label="Add {pigment.name} ({pigment.ciCode})"
     title="{pigment.name} ({pigment.ciCode})"
+    oncontextmenu={preventContextMenu}
     onclick={(ev) => handleTap(pigment, idx, ev)}
     onpointerdown={() => {
       if (!full) showLabelBriefly(pigment);
@@ -138,8 +146,9 @@
           alt=""
           data-tinted-dollop={pigment.id}
           class="h-full w-full select-none object-contain"
-          style="transform: rotate({rotationDeg}deg);"
+          style="transform: rotate({rotationDeg}deg); -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
           draggable="false"
+          oncontextmenu={preventContextMenu}
         />
       {:else}
         <span

@@ -10,6 +10,8 @@
     darkMat: DarkMatMode;
     handedness: Handedness;
     muted: boolean;
+    volume: number;
+    vibrationEnabled: boolean;
     swatchCount: number;
     onSelectMode: (mode: Exclude<GameMode, 'challenge'>) => void;
     onOpenSwatchbook: () => void;
@@ -17,6 +19,9 @@
     onToggleDarkMat: (mat: DarkMatMode) => void;
     onToggleHandedness: (hand: Handedness) => void;
     onToggleMuted: () => void;
+    onChangeVolume: (volume: number) => void;
+    onPreviewVolume: () => void;
+    onToggleVibration: (enabled: boolean) => void;
   }
 
   let {
@@ -27,6 +32,8 @@
     darkMat,
     handedness,
     muted,
+    volume,
+    vibrationEnabled,
     swatchCount,
     onSelectMode,
     onOpenSwatchbook,
@@ -34,7 +41,12 @@
     onToggleDarkMat,
     onToggleHandedness,
     onToggleMuted,
+    onChangeVolume,
+    onPreviewVolume,
+    onToggleVibration,
   }: Props = $props();
+
+  const volumePct = $derived(Math.round(Math.min(Math.max(volume, 0), 1) * 100));
 
   let modeMenuOpen = $state(false);
   let studioMenuOpen = $state(false);
@@ -365,8 +377,74 @@
           </div>
 
           <!-- Sound Toggle (uniform studio segmented control) -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-display text-[13.5px] font-extrabold">Studio Sound</span>
+              <div
+                class="grid grid-cols-2 rounded-full border p-0.5"
+                style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
+              >
+                <button
+                  type="button"
+                  class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                  style:background-color={!muted ? 'var(--cta-bg)' : 'transparent'}
+                  style:color={!muted ? 'var(--cta-fg)' : 'var(--studio-ink)'}
+                  onclick={() => {
+                    if (muted) onToggleMuted();
+                  }}
+                >
+                  On
+                </button>
+                <button
+                  type="button"
+                  class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
+                  style:background-color={muted ? 'var(--cta-bg)' : 'transparent'}
+                  style:color={muted ? 'var(--cta-fg)' : 'var(--studio-ink)'}
+                  onclick={() => {
+                    if (!muted) onToggleMuted();
+                  }}
+                >
+                  Muted
+                </button>
+              </div>
+            </div>
+
+            {#if !muted}
+              <div class="flex items-center gap-2.5 pl-0.5 pt-0.5">
+                <label
+                  for="studio-volume-slider"
+                  class="shrink-0 font-meta text-[11px] font-bold opacity-65"
+                >
+                  Volume
+                </label>
+                <input
+                  id="studio-volume-slider"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={volumePct}
+                  aria-label="Studio sound volume"
+                  class="studio-slider min-w-0 flex-1"
+                  style="--slider-pct: {volumePct}%;"
+                  oninput={(ev) => {
+                    const nextPct = Number((ev.currentTarget as HTMLInputElement).value);
+                    onChangeVolume(nextPct / 100);
+                  }}
+                  onchange={() => {
+                    onPreviewVolume();
+                  }}
+                />
+                <span class="w-9 shrink-0 text-right font-meta text-[11.5px] font-bold tabular-nums opacity-75">
+                  {volumePct}%
+                </span>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Vibration Toggle -->
           <div class="flex items-center justify-between gap-2">
-            <span class="font-display text-[13.5px] font-extrabold">Studio Sound</span>
+            <span class="font-display text-[13.5px] font-extrabold">Vibration</span>
             <div
               class="grid grid-cols-2 rounded-full border p-0.5"
               style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
@@ -374,10 +452,10 @@
               <button
                 type="button"
                 class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
-                style:background-color={!muted ? 'var(--cta-bg)' : 'transparent'}
-                style:color={!muted ? 'var(--cta-fg)' : 'var(--studio-ink)'}
+                style:background-color={vibrationEnabled ? 'var(--cta-bg)' : 'transparent'}
+                style:color={vibrationEnabled ? 'var(--cta-fg)' : 'var(--studio-ink)'}
                 onclick={() => {
-                  if (muted) onToggleMuted();
+                  if (!vibrationEnabled) onToggleVibration(true);
                 }}
               >
                 On
@@ -385,13 +463,13 @@
               <button
                 type="button"
                 class="press-pill min-w-[60px] rounded-full px-2.5 py-1.5 font-display text-xs font-extrabold"
-                style:background-color={muted ? 'var(--cta-bg)' : 'transparent'}
-                style:color={muted ? 'var(--cta-fg)' : 'var(--studio-ink)'}
+                style:background-color={!vibrationEnabled ? 'var(--cta-bg)' : 'transparent'}
+                style:color={!vibrationEnabled ? 'var(--cta-fg)' : 'var(--studio-ink)'}
                 onclick={() => {
-                  if (!muted) onToggleMuted();
+                  if (vibrationEnabled) onToggleVibration(false);
                 }}
               >
-                Muted
+                Off
               </button>
             </div>
           </div>

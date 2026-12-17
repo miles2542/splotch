@@ -1,9 +1,13 @@
-import { AudioEngine, type AudioEngineOptions } from '../engine/audio';
+import { AudioEngine, DEFAULT_MASTER_VOLUME, type AudioEngineOptions } from '../engine/audio';
 
 export interface AudioCallbacks {
   unlock?(): void;
   setMuted?(muted: boolean): void;
   isMuted?(): boolean;
+  setVolume?(volume: number): void;
+  getVolume?(): number;
+  setVibrationEnabled?(enabled: boolean): void;
+  isVibrationEnabled?(): boolean;
   onDab?(pigmentIndex?: number, totalVolume?: number): void;
   onKnifeStart?(): void;
   onKnifeMove?(speed: number, hasPaint: boolean): void;
@@ -18,12 +22,16 @@ export interface AudioCallbacks {
 }
 
 let mutedState = false;
+let volumeState = DEFAULT_MASTER_VOLUME;
+let vibrationState = true;
 let activeCallbacks: AudioCallbacks = {};
 let singletonEngine: AudioEngine | null = null;
 
 export function registerAudioCallbacks(callbacks: AudioCallbacks): void {
   activeCallbacks = callbacks;
   activeCallbacks.setMuted?.(mutedState);
+  activeCallbacks.setVolume?.(volumeState);
+  activeCallbacks.setVibrationEnabled?.(vibrationState);
 }
 
 /**
@@ -39,6 +47,8 @@ export function mountAudioEngine(options: AudioEngineOptions = {}): () => void {
   const engine = new AudioEngine(options);
   singletonEngine = engine;
   mutedState = options.initialMuted ?? engine.muted;
+  volumeState = options.initialVolume ?? engine.getVolume();
+  vibrationState = options.initialVibrationEnabled ?? engine.isVibrationEnabled();
 
   registerAudioCallbacks({
     unlock: () => {
@@ -48,6 +58,14 @@ export function mountAudioEngine(options: AudioEngineOptions = {}): () => void {
       engine.setMuted(muted);
     },
     isMuted: () => engine.muted,
+    setVolume: (volume: number) => {
+      engine.setVolume(volume);
+    },
+    getVolume: () => engine.getVolume(),
+    setVibrationEnabled: (enabled: boolean) => {
+      engine.setVibrationEnabled(enabled);
+    },
+    isVibrationEnabled: () => engine.isVibrationEnabled(),
     onDab: (pigmentIndex?: number) => {
       engine.playDollopTap(pigmentIndex);
     },
@@ -103,6 +121,21 @@ export const audioBridge: Required<AudioCallbacks> = {
   },
   isMuted() {
     return activeCallbacks.isMuted ? activeCallbacks.isMuted() : mutedState;
+  },
+  setVolume(volume: number) {
+    const clamped = Number.isFinite(volume) ? Math.min(Math.max(volume, 0), 1) : DEFAULT_MASTER_VOLUME;
+    volumeState = clamped;
+    activeCallbacks.setVolume?.(clamped);
+  },
+  getVolume() {
+    return activeCallbacks.getVolume ? activeCallbacks.getVolume() : volumeState;
+  },
+  setVibrationEnabled(enabled: boolean) {
+    vibrationState = Boolean(enabled);
+    activeCallbacks.setVibrationEnabled?.(vibrationState);
+  },
+  isVibrationEnabled() {
+    return activeCallbacks.isVibrationEnabled ? activeCallbacks.isVibrationEnabled() : vibrationState;
   },
   onDab(pigmentIndex = 0, totalVolume = 1) {
     if (mutedState) return;
