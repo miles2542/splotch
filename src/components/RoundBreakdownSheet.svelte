@@ -3,6 +3,7 @@
   import {
     formatDabCount,
     PIGMENT_BY_ID,
+    type CoachingAxis,
     type CoachingResult,
     type PigmentAmounts,
     type SolverResult,
@@ -59,6 +60,7 @@
   let displayScore = $state(0);
   let copyFeedback = $state<string | null>(null);
   let challengeFeedback = $state<string | null>(null);
+  let copiedHexSide = $state<'target' | 'yours' | null>(null);
   let renderedCard = $state<RenderedShareCard | null>(null);
   let showCardModal = $state(false);
   let cardLoading = $state(true);
@@ -75,6 +77,7 @@
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let challengeTimer: ReturnType<typeof setTimeout> | null = null;
+  let hexCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Vaul-grade drag state (direct DOM transform mutation, never CSS variables)
   let dragPointerId: number | null = null;
@@ -93,6 +96,33 @@
 
   const playerBeads = $derived(countActivePigmentBeads(mixAmounts));
   const optimalBeads = $derived(countActivePigmentBeads(optimal.amounts));
+  const formattedDabsUsed = $derived(formatDabCount(dabsUsed));
+  const targetHexUpper = $derived(target.hex.toUpperCase());
+  const mixHexUpper = $derived(mixHex.toUpperCase());
+
+  const studioStamp = $derived.by(() => {
+    if (coaching.score >= 99.5 || coaching.deltaE <= 0.5) {
+      return { label: 'PERFECT', tier: 'perfect' as const };
+    }
+    if (coaching.score >= 95.0 || coaching.deltaE <= 1.5) {
+      return { label: 'MASTER EYE', tier: 'master' as const };
+    }
+    if (coaching.score >= 86.0 || coaching.deltaE <= 3.5) {
+      return { label: 'GREAT EYE', tier: 'great' as const };
+    }
+    if (coaching.score >= 70.0) {
+      return { label: 'CLOSE MATCH', tier: 'close' as const };
+    }
+    return { label: 'WARMING UP', tier: 'warm' as const };
+  });
+
+  const modePillLabel = $derived(
+    target.mode === 'daily' && target.dailyNumber
+      ? `Daily #${target.dailyNumber}`
+      : target.mode === 'challenge'
+        ? 'Challenge'
+        : 'Endless',
+  );
 
   const shareUrl = $derived(
     typeof window !== 'undefined'
@@ -124,10 +154,23 @@
       : null,
   );
 
-  function axisLabel(axis: 'lightness' | 'chroma' | 'hue'): string {
-    if (axis === 'lightness') return 'Value';
-    if (axis === 'chroma') return 'Chroma';
-    return 'Hue';
+  function axisMeta(axis: CoachingAxis): { label: string; cue: string } {
+    if (axis === 'lightness') {
+      return {
+        label: 'Value',
+        cue: coaching.deltas.dL < 0 ? '↑' : '↓',
+      };
+    }
+    if (axis === 'chroma') {
+      return {
+        label: 'Chroma',
+        cue: coaching.deltas.dC < 0 ? '↗' : '↘',
+      };
+    }
+    return {
+      label: 'Hue',
+      cue: coaching.deltas.dHDeg < 0 ? '↻' : '↺',
+    };
   }
 
   function prefersReducedMotion(): boolean {
@@ -209,6 +252,7 @@
     if (closeTimer) clearTimeout(closeTimer);
     if (copyTimer) clearTimeout(copyTimer);
     if (challengeTimer) clearTimeout(challengeTimer);
+    if (hexCopyTimer) clearTimeout(hexCopyTimer);
   });
 
   function handleWindowKeyDown(ev: KeyboardEvent) {
@@ -234,9 +278,7 @@
 
   function handleSheetPointerDown(ev: PointerEvent) {
     if (showCardModal) return;
-    // Multi-touch guard: ignore secondary touches while a pointer is tracked
     if (dragPointerId !== null) return;
-    // Do not hijack taps on interactive buttons/links
     const targetEl = ev.target as HTMLElement | null;
     if (targetEl?.closest('button, a, input, textarea, select')) return;
 
@@ -246,7 +288,6 @@
       if (performance.now() - scrollHitTopMs < SCROLL_TOP_LOCKOUT_MS) return;
     }
 
-    // Instant catch if user grabs the sheet mid-open or mid-close
     cancelPendingClose();
     isOpen = true;
 
@@ -271,7 +312,6 @@
     const rawDelta = ev.clientY - pointerStartY;
 
     if (!isDragging) {
-      // Wait for intentional downward drag when starting inside scrollable content
       if (!startedOnHandle) {
         if (scrollEl && scrollEl.scrollTop > 0) {
           dragPointerId = null;
@@ -299,7 +339,6 @@
     lastY = ev.clientY;
     lastTime = performance.now();
 
-    // Rubber-band damping on upward over-drag, 1:1 tracking downward
     const visualY = dy < 0 ? -Math.sqrt(Math.abs(dy)) * 3.5 : dy;
     sheetEl.style.transform = `translateY(${visualY.toFixed(1)}px)`;
 
@@ -333,7 +372,6 @@
     if (currentDy >= dismissThreshold || (currentDy > 18 && velocity > VELOCITY_DISMISS_THRESHOLD)) {
       requestClose();
     } else {
-      // Snap cleanly back to resting 0px
       if (sheetEl) sheetEl.style.transform = '';
       if (backdropEl) backdropEl.style.opacity = '';
     }
@@ -363,12 +401,26 @@
     }
   }
 
+  async function handleCopyHex(side: 'target' | 'yours') {
+    audioBridge.onButtonTap();
+    const hex = side === 'target' ? targetHexUpper : mixHexUpper;
+    const ok = await copyTextSafe(hex);
+    if (ok) {
+      copiedHexSide = side;
+      onNotify?.(`Copied ${hex}`);
+      if (hexCopyTimer) clearTimeout(hexCopyTimer);
+      hexCopyTimer = setTimeout(() => {
+        copiedHexSide = null;
+      }, 1500);
+    }
+  }
+
   async function handleCopyResult() {
     audioBridge.onButtonTap();
     const text = buildSpoilerFreeShareText(shareInput);
     const ok = await copyTextSafe(text);
-    copyFeedback = ok ? 'Copied!' : 'Copy failed';
-    if (ok) onNotify?.('Copied!');
+    copyFeedback = ok ? 'Copied!' : 'Failed';
+    if (ok) onNotify?.('Copied result!');
     if (copyTimer) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => {
       copyFeedback = null;
@@ -433,8 +485,8 @@
       }
     }
     const ok = await copyTextSafe(msg);
-    challengeFeedback = ok ? 'Link copied!' : 'Copy failed';
-    if (ok) onNotify?.('Copied!');
+    challengeFeedback = ok ? 'Copied!' : 'Failed';
+    if (ok) onNotify?.('Challenge link copied!');
     if (challengeTimer) clearTimeout(challengeTimer);
     challengeTimer = setTimeout(() => {
       challengeFeedback = null;
@@ -454,7 +506,7 @@
     onclick={requestClose}
   ></div>
 
-  <!-- Vaul-inspired Sheet -->
+  <!-- Warm Ceramic Gallery Critique Sheet -->
   <div
     bind:this={sheetEl}
     role="dialog"
@@ -474,37 +526,38 @@
     <!-- Tactile Drag Handle (>=44px vertical touch zone) -->
     <div
       data-sheet-handle
-      class="flex h-7 shrink-0 cursor-grab items-center justify-center pt-1.5 active:cursor-grabbing"
+      class="flex h-6 shrink-0 cursor-grab items-center justify-center pt-1.5 active:cursor-grabbing"
       style="touch-action: none;"
     >
       <span
-        class="hit-target-44 block h-1 w-10 rounded-full opacity-30"
+        class="hit-target-44 block h-1 w-10 rounded-full opacity-25"
         style="background-color: var(--studio-ink);"
       ></span>
     </div>
 
+    <!-- Scrollable Critique Body -->
     <div
       bind:this={scrollEl}
       onscroll={handleBodyScroll}
-      class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-3"
+      class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-3.5"
     >
-      <div class="flex items-start justify-between gap-2" data-sheet-handle>
-        <div class="min-w-0">
-          <div class="font-meta text-[10.5px] font-bold uppercase tracking-[0.07em] opacity-60 tabular-nums">
-            {target.mode === 'daily' && target.dailyNumber
-              ? `Daily #${target.dailyNumber}`
-              : target.mode === 'challenge'
-                ? 'Friend Challenge'
-                : 'Endless Studio'}
-          </div>
-          <h2 class="truncate font-display text-[22px] font-black leading-tight tracking-[-0.015em]">
+      <!-- 1. Compact Studio Header -->
+      <div class="flex items-center justify-between gap-2.5" data-sheet-handle>
+        <div class="flex min-w-0 items-center gap-2">
+          <span
+            class="shrink-0 rounded-full border px-2.5 py-0.5 font-meta text-[10.5px] font-bold uppercase tracking-[0.06em] tabular-nums"
+            style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline); color: var(--studio-ink-muted);"
+          >
+            {modePillLabel}
+          </span>
+          <h2 class="truncate font-display text-[20px] font-black leading-tight tracking-[-0.015em] sm:text-[21px]">
             {target.colorName}
           </h2>
         </div>
 
         <button
           type="button"
-          class="tactile-btn hit-target-44 h-8 w-8 shrink-0 rounded-full p-0 text-sm"
+          class="tactile-btn hit-target-44 h-8 w-8 shrink-0 rounded-full p-0 text-xs"
           aria-label="Close breakdown"
           onclick={() => {
             audioBridge.onButtonTap();
@@ -515,63 +568,91 @@
         </button>
       </div>
 
-      <!-- Touching-Edge Split Swatch Reveal (ZERO divider line, neutral mat surround, concentric radii) -->
+      <!-- 2. Zero-Gap Gallery Split-Swatch Hero (strictly neutral ceramic mat, zero center divider) -->
       <div
-        class="mt-2.5 rounded-[18px] p-2"
+        class="mt-3 rounded-[20px] p-2"
         style="background-color: var(--island-mat); border: 1px solid var(--studio-hairline);"
       >
         <div
-          class="relative grid h-[112px] w-full grid-cols-2 overflow-hidden rounded-[11px] border"
+          class="relative grid h-[126px] w-full grid-cols-2 overflow-hidden rounded-[13px] border sm:h-[134px]"
           style="border-color: var(--studio-border);"
         >
-          <div class="relative h-full w-full" style="background-color: {target.hex};">
+          <!-- TARGET Half -->
+          <div class="relative h-full w-full" style="background-color: {targetHexUpper};">
             <span
-              class="absolute left-2 top-2 rounded-full border px-2 py-0.5 font-meta text-[10px] font-bold uppercase tracking-[0.06em]"
-              style="background-color: rgba(252,251,248,0.88); color: #2B2723; border-color: rgba(58,50,42,0.18);"
+              class="swatch-hex-pill absolute left-2 top-2 rounded-full px-2 py-0.5 font-meta text-[9.5px] font-extrabold uppercase tracking-[0.07em]"
             >
               Target
             </span>
+            <button
+              type="button"
+              class="swatch-hex-pill press-pill absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-meta text-[10.5px] font-bold tracking-[0.03em] tabular-nums"
+              aria-label="Copy target hex {targetHexUpper}"
+              title="Tap to copy {targetHexUpper}"
+              onclick={() => handleCopyHex('target')}
+            >
+              <span>{copiedHexSide === 'target' ? 'Copied' : targetHexUpper}</span>
+            </button>
           </div>
-          <div class="relative h-full w-full" style="background-color: {mixHex};">
+
+          <!-- YOURS Half (zero border/gap against TARGET) -->
+          <div class="relative h-full w-full" style="background-color: {mixHexUpper};">
             <span
-              class="absolute right-2 top-2 rounded-full border px-2 py-0.5 font-meta text-[10px] font-bold uppercase tracking-[0.06em]"
-              style="background-color: rgba(252,251,248,0.88); color: #2B2723; border-color: rgba(58,50,42,0.18);"
+              class="swatch-hex-pill absolute right-2 top-2 rounded-full px-2 py-0.5 font-meta text-[9.5px] font-extrabold uppercase tracking-[0.07em]"
             >
               Yours
             </span>
+            <button
+              type="button"
+              class="swatch-hex-pill press-pill absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-meta text-[10.5px] font-bold tracking-[0.03em] tabular-nums"
+              aria-label="Copy your mix hex {mixHexUpper}"
+              title="Tap to copy {mixHexUpper}"
+              onclick={() => handleCopyHex('yours')}
+            >
+              <span>{copiedHexSide === 'yours' ? 'Copied' : mixHexUpper}</span>
+            </button>
           </div>
         </div>
       </div>
 
-      <!-- Score, ΔE00 & Tier Stamp -->
-      <div class="mt-3 flex items-center justify-between gap-3">
-        <div>
-          <div class="flex items-baseline gap-2">
-            <span class="min-w-[104px] font-display text-[36px] font-black leading-none tracking-[-0.02em] tabular-nums">
-              {displayScore.toFixed(1)}%
-            </span>
-            <span class="font-meta text-xs font-bold opacity-60 tabular-nums">
+      <!-- 3. Monumental Score + Studio Tier Stamp + Quiet Metadata -->
+      <div class="mt-3.5 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="font-display text-[40px] font-black leading-[0.95] tracking-[-0.03em] tabular-nums">
+            {displayScore.toFixed(1)}<span class="text-[26px] opacity-75">%</span>
+          </div>
+          <div class="mt-1.5 flex flex-wrap items-center gap-1.5 font-meta text-[11px] font-semibold tabular-nums">
+            <span
+              class="rounded-full border px-2 py-0.5"
+              style="border-color: var(--studio-hairline); color: var(--studio-ink-muted);"
+            >
               ΔE00 {coaching.deltaE.toFixed(1)}
             </span>
+            <span
+              class="rounded-full border px-2 py-0.5"
+              style="border-color: var(--studio-hairline); color: var(--studio-ink-muted);"
+            >
+              {formattedDabsUsed} {formattedDabsUsed === '1' ? 'dab' : 'dabs'}
+            </span>
+            {#if newlyUnlockedSwatch}
+              <span class="inline-flex items-center gap-0.5 rounded-full bg-emerald-600/15 px-2 py-0.5 font-bold text-emerald-700 dark:text-emerald-300">
+                ★ Swatchbook
+              </span>
+            {/if}
           </div>
-          {#if newlyUnlockedSwatch}
-            <div class="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-600/15 px-2 py-0.5 font-meta text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-              ★ Unlocked in Swatchbook
-            </div>
-          {/if}
         </div>
 
         <div
-          class="animate-stamp-pop rounded-[12px] border px-3 py-1.5 font-display text-[13px] font-black uppercase tracking-[0.06em]"
-          style="background-color: var(--studio-surface-muted); border-color: var(--studio-border);"
+          data-tier={studioStamp.tier}
+          class="gallery-stamp animate-stamp-pop shrink-0 px-3 py-1.5 font-display text-[12px] font-black uppercase tracking-[0.08em]"
         >
-          {coaching.tier}
+          {studioStamp.label}
         </div>
       </div>
 
       {#if target.challenge && challengeDelta !== null}
         <div
-          class="mt-2.5 rounded-[12px] border px-3 py-2 text-xs font-semibold tabular-nums"
+          class="mt-3 rounded-[12px] border px-3 py-2 text-[12px] font-semibold tabular-nums"
           style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline);"
         >
           {#if challengeDelta > 0}
@@ -586,157 +667,214 @@
         </div>
       {/if}
 
-      <!-- Painter-Voiced Studio Quip & OKLCH Artist Coaching -->
-      <div
-        class="mt-3 rounded-[16px] border p-3"
-        style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline);"
-      >
-        <div class="mb-1.5 font-display text-[10.5px] font-extrabold uppercase tracking-[0.08em] opacity-60">
-          Studio Eye Coaching
-        </div>
-        {#if coaching.summary}
-          <p class="font-display text-[13.5px] font-extrabold leading-snug tracking-[-0.005em]">
-            {coaching.summary}
-          </p>
-        {/if}
-        {#if coaching.score < 99.5 && coaching.callouts.length > 0}
-          <ul
-            class="space-y-1.5 {coaching.summary ? 'mt-2.5 border-t pt-2.5' : ''}"
-            style="border-color: var(--studio-hairline);"
-          >
-            {#each coaching.callouts as callout (callout.axis)}
-              <li class="flex items-start gap-2 text-[12.5px] leading-snug">
-                <span
-                  class="mt-0.5 shrink-0 rounded-md border px-1.5 py-0.5 font-meta text-[10px] font-bold uppercase tracking-[0.04em]"
-                  style="border-color: var(--studio-hairline); background-color: var(--studio-surface);"
-                >
-                  {axisLabel(callout.axis)}
-                </span>
-                <span class="font-medium">{callout.message}</span>
-              </li>
-            {/each}
-          </ul>
-        {:else if !coaching.summary}
-          <p class="text-[13px] font-medium opacity-80">
-            Very close — only subtle micro-adjustments separate your mix from the target.
-          </p>
-        {/if}
-      </div>
+      <!-- Painter-Voiced Editorial Studio Note (the emotional punchline) -->
+      {#if coaching.summary}
+        <p class="studio-quip-note mt-3.5 font-display text-[14px] font-bold leading-snug tracking-[-0.005em]">
+          {coaching.summary}
+        </p>
+      {/if}
 
-      <!-- Your Mix vs. Studio Optimal -->
+      <!-- 4. Scannable OKLCH Eye Coaching Pills (when < 99.5%) -->
+      {#if coaching.score < 99.5 && coaching.callouts.length > 0}
+        <div class="mt-3 flex flex-col gap-1.5">
+          {#each coaching.callouts as callout (callout.axis)}
+            {@const meta = axisMeta(callout.axis)}
+            <div
+              class="flex items-start gap-2 rounded-[13px] border px-2.5 py-2 text-[12px] leading-snug"
+              style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline);"
+            >
+              <span
+                class="mt-[1px] inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-meta text-[10px] font-extrabold uppercase tracking-[0.05em]"
+                style="background-color: var(--studio-surface); border-color: var(--studio-hairline); color: var(--studio-ink);"
+              >
+                <span aria-hidden="true">{meta.cue}</span>
+                <span>{meta.label}</span>
+              </span>
+              <span class="min-w-0 font-medium opacity-90">{callout.message}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- 5. Studio Recipe Diff (Your Mix vs Studio Optimal + Watch Optimal) -->
       <div
-        class="mt-2.5 rounded-[16px] border p-3"
+        class="mt-3.5 overflow-hidden rounded-[16px] border"
         style="background-color: var(--studio-surface); border-color: var(--studio-hairline);"
       >
-        <div class="flex items-center justify-between gap-2">
-          <span class="min-w-0 font-display text-[10.5px] font-extrabold uppercase tracking-[0.08em] opacity-65">
-            Your Mix vs. Studio Optimal
-          </span>
-          <button
-            type="button"
-            class="tactile-btn hit-target-44 h-7.5 shrink-0 whitespace-nowrap rounded-full px-3 text-[11.5px]"
-            onclick={() => {
-              audioBridge.onButtonTap();
-              onWatchOptimal();
-            }}
-          >
-            <span class="translate-x-[0.5px] text-[9px]">▶</span>
-            <span>Watch Optimal</span>
-          </button>
+        <!-- Your Mix Row -->
+        <div class="px-3 py-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span
+              class="font-meta text-[10.5px] font-bold uppercase tracking-[0.07em]"
+              style="color: var(--studio-ink-muted);"
+            >
+              Your Mix
+            </span>
+            <span
+              class="font-meta text-[11px] font-bold tabular-nums"
+              style="color: var(--studio-ink-muted);"
+            >
+              {coaching.score.toFixed(1)}%
+            </span>
+          </div>
+          <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {#each playerBeads as item (item.pigmentId)}
+              {@const pig = PIGMENT_BY_ID[item.pigmentId]}
+              <span
+                title="{pig.name} ({formatDabCount(item.amount)})"
+                class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-meta text-[11.5px] font-bold tabular-nums"
+                style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
+              >
+                <span
+                  class="h-3 w-3 shrink-0 rounded-full border border-black/20 shadow-[inset_0_1px_1px_rgba(255,255,255,0.4)]"
+                  style="background-color: {pig.hex};"
+                ></span>
+                <span>{formatDabCount(item.amount)}</span>
+              </span>
+            {/each}
+          </div>
         </div>
 
-        <div class="mt-2.5 space-y-2">
-          <div class="flex items-center gap-2">
-            <span class="w-14 shrink-0 font-meta text-[11px] font-bold opacity-65">Yours</span>
-            <div class="flex flex-wrap items-center gap-1.5">
-              {#each playerBeads as item (item.pigmentId)}
-                {@const pig = PIGMENT_BY_ID[item.pigmentId]}
-                <span
-                  class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums"
-                  style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
-                >
-                  <span
-                    class="h-3 w-3 rounded-full border border-black/25"
-                    style="background-color: {pig.hex};"
-                  ></span>
-                  <span>{formatDabCount(item.amount)}</span>
-                </span>
-              {/each}
-            </div>
-          </div>
-
-          <div class="flex items-center gap-2">
-            <span class="w-14 shrink-0 font-meta text-[11px] font-bold opacity-65">
-              Optimal
-            </span>
-            <div class="flex flex-wrap items-center gap-1.5">
-              {#each optimalBeads as item (item.pigmentId)}
-                {@const pig = PIGMENT_BY_ID[item.pigmentId]}
-                <span
-                  class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums"
-                  style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
-                >
-                  <span
-                    class="h-3 w-3 rounded-full border border-black/25"
-                    style="background-color: {pig.hex};"
-                  ></span>
-                  <span>{formatDabCount(item.amount)}</span>
-                </span>
-              {/each}
-              <span class="font-meta text-[10.5px] font-semibold opacity-60 tabular-nums">
-                ({optimal.score.toFixed(1)}%)
+        <!-- Studio Optimal Row -->
+        <div
+          class="border-t px-3 py-2.5"
+          style="border-color: var(--studio-hairline); background-color: color-mix(in srgb, var(--studio-surface-muted) 42%, var(--studio-surface));"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span
+                class="font-meta text-[10.5px] font-bold uppercase tracking-[0.07em]"
+                style="color: var(--studio-ink-muted);"
+              >
+                Studio Optimal
+              </span>
+              <span
+                class="font-meta text-[11px] font-bold tabular-nums"
+                style="color: var(--studio-ink-muted);"
+              >
+                · {optimal.score.toFixed(1)}%
               </span>
             </div>
+
+            <button
+              type="button"
+              class="tactile-btn hit-target-44 h-7.5 shrink-0 whitespace-nowrap rounded-full px-3 text-[11.5px]"
+              onclick={() => {
+                audioBridge.onButtonTap();
+                onWatchOptimal();
+              }}
+            >
+              <span class="translate-x-[0.5px] text-[9px]" aria-hidden="true">▶</span>
+              <span>Watch Optimal</span>
+            </button>
+          </div>
+
+          <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {#each optimalBeads as item (item.pigmentId)}
+              {@const pig = PIGMENT_BY_ID[item.pigmentId]}
+              <span
+                title="{pig.name} ({formatDabCount(item.amount)})"
+                class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-meta text-[11.5px] font-bold tabular-nums"
+                style="border-color: var(--studio-hairline); background-color: var(--studio-surface);"
+              >
+                <span
+                  class="h-3 w-3 shrink-0 rounded-full border border-black/20 shadow-[inset_0_1px_1px_rgba(255,255,255,0.4)]"
+                  style="background-color: {pig.hex};"
+                ></span>
+                <span>{formatDabCount(item.amount)}</span>
+              </span>
+            {/each}
           </div>
         </div>
       </div>
 
-      <!-- Dual Share Row + Challenge Friend -->
-      <div class="mt-3 grid grid-cols-2 gap-2">
+      <!-- 6. Low-Friction 3-Button Social Strip -->
+      <div class="mt-3 grid grid-cols-3 gap-2">
         <button
           type="button"
-          class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-3 text-[13px]"
-          onclick={handleCopyResult}
-        >
-          <span class="min-w-[80px] text-center">{copyFeedback ?? 'Copy Result'}</span>
-        </button>
-        <button
-          type="button"
-          class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-3 text-[13px]"
+          class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-2 text-[12.5px]"
           onclick={handleShareCard}
         >
-          <span class="min-w-[80px] text-center">{cardLoading ? 'Preparing…' : 'Share Card'}</span>
+          <svg
+            class="h-3.5 w-3.5 shrink-0 opacity-75"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <circle cx="8.5" cy="8.5" r="1.5" />
+            <path d="m21 15-5-5L5 21" />
+          </svg>
+          <span class="truncate">{cardLoading ? 'Card…' : 'Polaroid'}</span>
         </button>
-      </div>
 
-      <button
-        type="button"
-        class="tactile-btn mt-2 h-10 w-full whitespace-nowrap rounded-full px-3 text-[13px]"
-        onclick={handleChallengeFriend}
-      >
-        {challengeFeedback ?? 'Challenge a Friend with This Color'}
-      </button>
-    </div>
-
-    <!-- Pinned Next Round CTA (always visible without scrolling on 375x667) -->
-    <div
-      class="shrink-0 border-t px-4 pt-3"
-      style="border-color: var(--studio-hairline); background-color: var(--studio-surface); padding-bottom: max(12px, env(safe-area-inset-bottom));"
-    >
-      <div class="flex items-center gap-2">
         <button
           type="button"
-          class="tactile-btn h-11 flex-1 rounded-full px-3 text-[14px]"
+          class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-2 text-[12.5px]"
+          onclick={handleCopyResult}
+        >
+          <svg
+            class="h-3.5 w-3.5 shrink-0 opacity-75"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="9" y="9" width="13" height="13" rx="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+          <span class="truncate">{copyFeedback ?? 'Copy'}</span>
+        </button>
+
+        <button
+          type="button"
+          class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-2 text-[12.5px]"
+          onclick={handleChallengeFriend}
+        >
+          <svg
+            class="h-3.5 w-3.5 shrink-0 opacity-75"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+          </svg>
+          <span class="truncate">{challengeFeedback ?? 'Challenge'}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Pinned Thumb-Zone Primary Footer (never clipped on 375x667 iPhone SE) -->
+    <div
+      class="shrink-0 border-t px-4 pt-3"
+      style="border-color: var(--studio-hairline); background-color: var(--studio-surface); padding-bottom: max(14px, env(safe-area-inset-bottom));"
+    >
+      <div class="flex items-center gap-2.5">
+        <button
+          type="button"
+          class="tactile-btn h-11.5 flex-1 whitespace-nowrap rounded-full px-3 text-[14px]"
           onclick={() => {
             audioBridge.onButtonTap();
             onRemix();
           }}
         >
-          {target.mode === 'daily' ? 'Remix Daily' : 'Remix'}
+          Remix
         </button>
         <button
           type="button"
-          class="tactile-btn tactile-btn-primary h-11 flex-[1.4] rounded-full px-4 text-[15px]"
+          class="tactile-btn tactile-btn-primary h-11.5 flex-[1.45] whitespace-nowrap rounded-full px-4 text-[15px]"
           onclick={() => {
             audioBridge.onButtonTap();
             onPlayNext();

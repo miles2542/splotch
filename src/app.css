@@ -351,6 +351,46 @@ a:focus-visible,
   box-shadow: var(--shadow-sheet);
 }
 
+/* Ceramic Gallery Critique Stamp (Result Screen) */
+.gallery-stamp {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1.5px solid var(--studio-border);
+  box-shadow:
+    inset 0 0 0 2px var(--studio-surface),
+    inset 0 0 0 3px var(--studio-hairline);
+  background-color: var(--studio-surface-muted);
+  color: var(--studio-ink);
+}
+
+.gallery-stamp[data-tier='perfect'],
+.gallery-stamp[data-tier='master'] {
+  border-color: var(--cta-bg);
+  background-color: var(--cta-bg);
+  color: var(--cta-fg);
+  box-shadow:
+    inset 0 0 0 2px var(--cta-bg),
+    inset 0 0 0 3px var(--cta-sheen);
+}
+
+/* Warm Editorial Painter Quip Note */
+.studio-quip-note {
+  border-left: 2.5px solid var(--studio-border);
+  padding-left: 12px;
+}
+
+/* Frosted Split-Swatch HEX Pill (legible on both pale pastels and dark inkwell swatches) */
+.swatch-hex-pill {
+  background-color: rgba(252, 251, 248, 0.88);
+  color: #2B2723;
+  border: 1px solid rgba(58, 50, 42, 0.18);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
 /* Strictly neutral Color-Critical Island — ceramic bezel, zero colored glows */
 .color-island {
   background-color: var(--island-mat);
