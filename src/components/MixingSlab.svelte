@@ -33,10 +33,14 @@
     tossPulseKey: number;
     isReplayingOptimal: boolean;
     replayKnifePose?: SwirlReplayFrame | null;
+    canAutoMix?: boolean;
+    isAutoMixing?: boolean;
+    autoMixKnifePose?: SwirlReplayFrame | null;
     plopEvents?: readonly SlabPlopEvent[];
     tubeSqueezeEvent?: SlabTubeSqueezeEvent | null;
     onBlendedChange: (isBlended: boolean) => void;
     onFirstInteraction: () => void;
+    onAutoMix?: () => void;
     onSlabEl?: (el: HTMLDivElement | null) => void;
   }
 
@@ -49,10 +53,14 @@
     tossPulseKey,
     isReplayingOptimal,
     replayKnifePose = null,
+    canAutoMix = false,
+    isAutoMixing = false,
+    autoMixKnifePose = null,
     plopEvents = [],
     tubeSqueezeEvent = null,
     onBlendedChange,
     onFirstInteraction,
+    onAutoMix,
     onSlabEl,
   }: Props = $props();
 
@@ -105,14 +113,22 @@
     }
   }
 
+  function getParkedCoords(): { x: number; y: number } {
+    return {
+      x: handedness === 'left' ? 0.13 : 0.87,
+      y: canAutoMix ? 0.74 : 0.87,
+    };
+  }
+
   function scheduleKnifePark() {
     clearParkTimer();
     parkTimer = setTimeout(() => {
       parkTimer = null;
       if (activePointerId !== null) return;
+      const parked = getParkedCoords();
       knifeParked = true;
-      knifeX = handedness === 'left' ? 0.13 : 0.87;
-      knifeY = 0.87;
+      knifeX = parked.x;
+      knifeY = parked.y;
       knifeTiltDeg = 0;
     }, 350);
   }
@@ -124,23 +140,37 @@
     }
   }
 
-  const replayHandlePose = $derived.by(() => {
-    if (!isReplayingOptimal || !replayKnifePose) return null;
+  const activeSwirlPose = $derived(
+    isReplayingOptimal
+      ? replayKnifePose
+      : isAutoMixing
+        ? autoMixKnifePose
+        : null,
+  );
+
+  const automatedHandlePose = $derived.by(() => {
+    if (!activeSwirlPose) return null;
     const offset = getKnifeOffset();
     const flip = handedness === 'left' ? -1 : 1;
-    const handleX = Math.max(0.04, Math.min(0.96, replayKnifePose.bladeX - offset.dx * flip));
-    const handleY = Math.max(0.04, Math.min(0.96, replayKnifePose.bladeY - offset.dy));
-    const tiltDeg = Math.max(-16, Math.min(16, Math.cos(replayKnifePose.angle) * 14));
-    return { x: handleX, y: handleY, tiltDeg };
+    const handleX = Math.max(0.04, Math.min(0.96, activeSwirlPose.bladeX - offset.dx * flip));
+    const handleY = Math.max(0.04, Math.min(0.96, activeSwirlPose.bladeY - offset.dy));
+    const tiltDeg = Math.max(-18, Math.min(18, Math.cos(activeSwirlPose.angle) * 15));
+    const entryFade = Math.min(1, activeSwirlPose.progress / 0.08);
+    const exitFade = activeSwirlPose.progress > 0.9 ? Math.max(0.75, 1 - ((activeSwirlPose.progress - 0.9) / 0.1) * 0.25) : 1;
+    const opacity = 0.84 + 0.16 * Math.min(entryFade, exitFade);
+    return { x: handleX, y: handleY, tiltDeg, opacity };
   });
 
   const showKnifeOverlay = $derived(
-    (isReplayingOptimal && replayHandlePose !== null) || !isReplayingOptimal,
+    (isReplayingOptimal && automatedHandlePose !== null) || !isReplayingOptimal,
   );
-  const displayKnifeX = $derived(replayHandlePose ? replayHandlePose.x : knifeX);
-  const displayKnifeY = $derived(replayHandlePose ? replayHandlePose.y : knifeY);
-  const displayKnifeTilt = $derived(replayHandlePose ? replayHandlePose.tiltDeg : knifeTiltDeg);
-  const displayKnifeActive = $derived(replayHandlePose !== null || knifeDragging);
+  const displayKnifeX = $derived(automatedHandlePose ? automatedHandlePose.x : knifeX);
+  const displayKnifeY = $derived(automatedHandlePose ? automatedHandlePose.y : knifeY);
+  const displayKnifeTilt = $derived(automatedHandlePose ? automatedHandlePose.tiltDeg : knifeTiltDeg);
+  const displayKnifeActive = $derived(automatedHandlePose !== null || knifeDragging);
+  const displayKnifeOpacity = $derived(
+    automatedHandlePose ? automatedHandlePose.opacity : displayKnifeActive ? 1 : 0.94,
+  );
 
   $effect(() => {
     onSlabEl?.(containerEl ?? null);
@@ -178,21 +208,32 @@
   });
 
   $effect(() => {
+    if (isAutoMixing && activePointerId !== null) {
+      activePointerId = null;
+      cachedRect = null;
+      knifeDragging = false;
+      knifeTiltDeg = 0;
+      clearScrapeIdleTimer();
+    }
+  });
+
+  $effect(() => {
     if (isEmpty && activePointerId === null) {
       clearParkTimer();
+      const parked = getParkedCoords();
       knifeDragging = false;
       knifeParked = true;
-      knifeX = handedness === 'left' ? 0.13 : 0.87;
-      knifeY = 0.87;
+      knifeX = parked.x;
+      knifeY = parked.y;
       knifeTiltDeg = 0;
     }
   });
 
   $effect(() => {
-    const parkedX = handedness === 'left' ? 0.13 : 0.87;
+    const parked = getParkedCoords();
     if (knifeParked && activePointerId === null) {
-      knifeX = parkedX;
-      knifeY = 0.87;
+      knifeX = parked.x;
+      knifeY = parked.y;
     }
   });
 
@@ -207,7 +248,7 @@
   }
 
   function handlePointerDown(ev: PointerEvent) {
-    if (isReplayingOptimal) return;
+    if (isReplayingOptimal || isAutoMixing) return;
     if (activePointerId !== null) return;
     activePointerId = ev.pointerId;
     (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
@@ -231,7 +272,7 @@
   }
 
   function handlePointerMove(ev: PointerEvent) {
-    if (activePointerId !== ev.pointerId || isReplayingOptimal) return;
+    if (activePointerId !== ev.pointerId || isReplayingOptimal || isAutoMixing) return;
     const { x, y, width, height } = getNormalizedCoords(ev, cachedRect);
     const pose = slab.resolveBladeTip(x, y, handedness, getKnifeOffset(cachedRect));
     const now = performance.now();
@@ -417,12 +458,48 @@
     </div>
   {/if}
 
+  <!-- Tactile Contextual Auto-Mix Floating Pill (mirrors knife hand corner) -->
+  <button
+    type="button"
+    data-auto-mix-btn="true"
+    data-auto-mix-side={handedness === 'left' ? 'left' : 'right'}
+    data-visible={canAutoMix ? 'true' : 'false'}
+    aria-hidden={!canAutoMix}
+    tabindex={canAutoMix ? 0 : -1}
+    disabled={!canAutoMix}
+    aria-label="Auto-Mix unblended paint"
+    title="Swirl paint smooth automatically"
+    class="auto-mix-pill absolute bottom-2.5 z-20 inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3 font-display text-[12.5px] font-extrabold whitespace-nowrap {handedness === 'left' ? 'left-2.5' : 'right-2.5'}"
+    style="-webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
+    onpointerdown={(ev) => ev.stopPropagation()}
+    onpointerup={(ev) => ev.stopPropagation()}
+    oncontextmenu={preventContextMenu}
+    onclick={(ev) => {
+      ev.stopPropagation();
+      onAutoMix?.();
+    }}
+  >
+    <svg
+      class="h-[14px] w-[14px] shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2.3"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 12c0-1.6 1.4-2.8 3-2.5 2.1.4 3.2 2.6 2.6 4.7-.8 2.8-3.9 4.3-6.8 3.5-3.6-1-5.6-4.9-4.5-8.5 1.2-4.2 5.7-6.6 10-5.4" />
+    </svg>
+    <span>Auto-Mix</span>
+  </button>
+
   <!-- Photographic Wooden-Handle Steel Palette Knife Overlay (calibrated to bladeTip & handleGrip anchors) -->
   {#if showKnifeOverlay && STUDIO_ASSETS.knife}
     <div
       class="pointer-events-none absolute z-10 will-change-transform"
-      data-knife-parked={!replayHandlePose && knifeParked ? 'true' : 'false'}
-      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeActive ? 1 : 0.94}; transform-origin: 0 0; transform: {knifeOuterTransform()}; transition: {!replayHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 200ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
+      data-knife-parked={!automatedHandlePose && knifeParked ? 'true' : 'false'}
+      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeOpacity.toFixed(2)}; transform-origin: 0 0; transform: {knifeOuterTransform()}; transition: {!automatedHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 200ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
     >
       <div style="transform: {knifeTranslateTransform()};">
         <img

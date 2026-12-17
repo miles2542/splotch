@@ -31,6 +31,7 @@ export const MAX_SLAB_DPR = 2;
 export const DAB_BOUND_MIN = 0.14;
 export const DAB_BOUND_MAX = 0.86;
 export const DEFAULT_SWIRL_DURATION_MS = 2100;
+export const AUTO_MIX_SWIRL_DURATION_MS = 880;
 export const MAX_SLAB_SNAPSHOTS = 12;
 
 const DEFAULT_SURFACE_HEX = '#EFECE6';
@@ -85,8 +86,13 @@ interface SwirlAnimState {
   cy: number;
   rx: number;
   ry: number;
+  loops: number;
+  direction: 1 | -1;
+  phaseOffset: number;
+  tiltOffset: number;
   lastX: number;
   lastY: number;
+  lastMs: number;
   onFrame?: (frame: SwirlReplayFrame) => void;
   resolve: () => void;
 }
@@ -160,6 +166,7 @@ export class SlabEngine {
   private pendingStrokes: KnifeStrokeParams[] = [];
   private dirty = false;
   private snapshots: SlabSnapshot[] = [];
+  private swirlInvocation = 0;
 
   mount(canvas: HTMLCanvasElement, options: SlabMountOptions = {}): void {
     this.destroy();
@@ -543,23 +550,39 @@ export class SlabEngine {
     const rx = clamp(Math.max(0.16, (maxX - minX) * 0.72 + 0.09), 0.16, 0.34);
     const ry = clamp(Math.max(0.14, (maxY - minY) * 0.72 + 0.08), 0.14, 0.32);
 
-    const startPt = this.evalSwirlPoint(0, cx, cy, rx, ry);
+    const startMs = this.nowMs();
+    const safeDuration = Math.max(180, durationMs);
+    const inv = this.swirlInvocation++;
+    const direction: 1 | -1 = inv % 2 === 0 ? 1 : -1;
+    const phaseOffset = ((inv * 1.18) % (Math.PI * 2));
+    const tiltOffset = ((inv % 5) - 2) * 0.19;
+    const loops = safeDuration <= 1200 ? 2.35 + (inv % 3) * 0.14 : 3.25;
+
+    const startPt = this.evalSwirlPoint(0, cx, cy, rx, ry, loops, direction, phaseOffset, tiltOffset);
 
     // Deterministic synchronous execution in headless/Node environments
     if (typeof requestAnimationFrame !== 'function') {
       const steps = 44;
       let prevX = startPt.x;
       let prevY = startPt.y;
+      const stepDtSec = safeDuration / 1000 / steps;
       for (let i = 1; i <= steps; i++) {
-        const t = i / steps;
-        const pt = this.evalSwirlPoint(t, cx, cy, rx, ry);
-        const angle = Math.atan2(pt.y - prevY, pt.x - prevX);
-        this.strokeSegment(prevX, prevY, pt.x, pt.y, 1.15);
+        const rawT = i / steps;
+        const pathT = this.easeSwirlPath(rawT);
+        const pt = this.evalSwirlPoint(pathT, cx, cy, rx, ry, loops, direction, phaseOffset, tiltOffset);
+        const dx = pt.x - prevX;
+        const dy = pt.y - prevY;
+        const dist = Math.hypot(dx, dy);
+        const angle = Math.atan2(dy, dx);
+        const speed = clamp((dist / Math.max(0.008, stepDtSec)) * 0.85, 0.08, 1.45);
+        const pressure = 0.72 + 0.46 * Math.sin(rawT * Math.PI);
+        this.strokeSegment(prevX, prevY, pt.x, pt.y, pressure);
         onFrame?.({
-          progress: t,
+          progress: rawT,
           bladeX: pt.x,
           bladeY: pt.y,
           angle,
+          speed,
           blendProgress: this.blendProgress,
           isBlended: this.blended,
           knifeTipRgb: this.getKnifeTipColor(),
@@ -574,14 +597,19 @@ export class SlabEngine {
     return new Promise<void>((resolve) => {
       this.activeAnim = {
         kind: 'swirl',
-        startMs: this.nowMs(),
-        durationMs: Math.max(180, durationMs),
+        startMs,
+        durationMs: safeDuration,
         cx,
         cy,
         rx,
         ry,
+        loops,
+        direction,
+        phaseOffset,
+        tiltOffset,
         lastX: startPt.x,
         lastY: startPt.y,
+        lastMs: startMs,
         onFrame,
         resolve,
       };
@@ -873,27 +901,37 @@ export class SlabEngine {
     }
   }
 
+  private easeSwirlPath(rawT: number): number {
+    const t = clamp(rawT, 0, 1);
+    const smooth = t * t * (3 - 2 * t);
+    // Gentle blade touch-down -> brisk sweeping mid-fold -> feathered lift-off
+    return 0.22 * t + 0.78 * smooth;
+  }
+
   private evalSwirlPoint(
     t: number,
     cx: number,
     cy: number,
     rx: number,
     ry: number,
+    loops = 3.25,
+    direction: 1 | -1 = 1,
+    phaseOffset = 0,
+    tiltOffset = 0,
   ): { x: number; y: number } {
-    // Multi-pass precessing figure-8 transitioning smoothly into an inward spiral fold
-    const loops = 3.25;
-    const theta = t * Math.PI * 2 * loops;
-    const precess = t * Math.PI * 0.85;
+    // Multi-pass precessing figure-8 transitioning smoothly into a tightening inward spiral fold
+    const theta = phaseOffset + direction * t * Math.PI * 2 * loops;
+    const precess = tiltOffset + direction * t * Math.PI * 0.85;
     const foldBlend = t * t * (3 - 2 * t);
-    const envelope = 1.0 - 0.56 * Math.pow(t, 1.65);
+    const envelope = 1.0 - 0.62 * Math.pow(t, 1.6);
 
     const fig8X = Math.sin(theta) * rx;
     const fig8Y = Math.sin(theta * 2) * ry * 0.92;
     const spiralX = Math.cos(theta) * rx * 0.92;
     const spiralY = Math.sin(theta) * ry * 0.92;
 
-    const rawX = (fig8X * (1 - foldBlend * 0.65) + spiralX * (foldBlend * 0.65)) * envelope;
-    const rawY = (fig8Y * (1 - foldBlend * 0.65) + spiralY * (foldBlend * 0.65)) * envelope;
+    const rawX = (fig8X * (1 - foldBlend * 0.68) + spiralX * (foldBlend * 0.68)) * envelope;
+    const rawY = (fig8Y * (1 - foldBlend * 0.68) + spiralY * (foldBlend * 0.68)) * envelope;
 
     const cosP = Math.cos(precess);
     const sinP = Math.sin(precess);
@@ -1092,17 +1130,36 @@ export class SlabEngine {
       const rawT = clamp(elapsed / anim.durationMs, 0, 1);
 
       if (anim.kind === 'swirl') {
-        const pt = this.evalSwirlPoint(rawT, anim.cx, anim.cy, anim.rx, anim.ry);
-        const angle = Math.atan2(pt.y - anim.lastY, pt.x - anim.lastX);
-        this.strokeSegment(anim.lastX, anim.lastY, pt.x, pt.y, 1.15);
+        const pathT = this.easeSwirlPath(rawT);
+        const pt = this.evalSwirlPoint(
+          pathT,
+          anim.cx,
+          anim.cy,
+          anim.rx,
+          anim.ry,
+          anim.loops,
+          anim.direction,
+          anim.phaseOffset,
+          anim.tiltOffset,
+        );
+        const dx = pt.x - anim.lastX;
+        const dy = pt.y - anim.lastY;
+        const dist = Math.hypot(dx, dy);
+        const dtSec = Math.max(0.008, (now - anim.lastMs) / 1000);
+        const speed = clamp((dist / dtSec) * 0.85, 0.08, 1.45);
+        const angle = dist > 1e-5 ? Math.atan2(dy, dx) : 0;
+        const pressure = 0.72 + 0.46 * Math.sin(rawT * Math.PI);
+        this.strokeSegment(anim.lastX, anim.lastY, pt.x, pt.y, pressure);
         anim.lastX = pt.x;
         anim.lastY = pt.y;
+        anim.lastMs = now;
 
         anim.onFrame?.({
           progress: rawT,
           bladeX: pt.x,
           bladeY: pt.y,
           angle,
+          speed,
           blendProgress: this.blendProgress,
           isBlended: this.blended,
           knifeTipRgb: this.getKnifeTipColor(),
@@ -1123,11 +1180,17 @@ export class SlabEngine {
           this.blendProgress = 1;
           this.blended = true;
           this.hasUntouchedDab = false;
+          this.lastRmsSpread = 0;
+          this.lastP98Spread = 0;
+          this.lastGpuHomogeneity = null;
+          this.homogeneityDirty = false;
+          this.renderer.render();
+          this.dirty = false;
           anim.resolve();
         } else {
           keepRunning = true;
+          this.dirty = true;
         }
-        this.dirty = true;
       } else {
         const easedT = 1 - Math.pow(1 - rawT, 3);
         if (anim.kind === 'toss') {

@@ -43,10 +43,18 @@
     onClose,
   }: Props = $props();
 
+  const HOLD_RESET_MS = 1200;
+
   let activeTab = $state<SettingsTab>('settings');
   let isOpen = $state(false);
   let isClosing = $state(false);
   let confirmingReset = $state(false);
+  let holdingReset = $state(false);
+  let resetHoldProgress = $state(0);
+  let resetHoldRaf: number | null = null;
+  let resetHoldStartMs = 0;
+  let resetHoldPointerId: number | null = null;
+  let resetHoldKeyActive = false;
   let previousActiveEl: HTMLElement | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -89,8 +97,68 @@
     },
   ];
 
+  function stopResetHold() {
+    if (resetHoldRaf !== null) {
+      cancelAnimationFrame(resetHoldRaf);
+      resetHoldRaf = null;
+    }
+    holdingReset = false;
+    resetHoldProgress = 0;
+    resetHoldPointerId = null;
+    resetHoldKeyActive = false;
+  }
+
+  function startResetHold() {
+    if (holdingReset || isClosing) return;
+    audioBridge.unlock();
+    holdingReset = true;
+    resetHoldStartMs = performance.now();
+
+    const step = (now: number) => {
+      if (!holdingReset) return;
+      const elapsed = now - resetHoldStartMs;
+      resetHoldProgress = Math.min(1, elapsed / HOLD_RESET_MS);
+      if (elapsed >= HOLD_RESET_MS) {
+        stopResetHold();
+        handleConfirmReset();
+        return;
+      }
+      resetHoldRaf = requestAnimationFrame(step);
+    };
+    resetHoldRaf = requestAnimationFrame(step);
+  }
+
+  function handleResetPointerDown(ev: PointerEvent) {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    resetHoldPointerId = ev.pointerId;
+    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    startResetHold();
+  }
+
+  function handleResetPointerEnd(ev: PointerEvent) {
+    if (resetHoldPointerId === null || ev.pointerId === resetHoldPointerId) {
+      stopResetHold();
+    }
+  }
+
+  function handleResetKeyDown(ev: KeyboardEvent) {
+    if (ev.key !== ' ' && ev.key !== 'Enter') return;
+    ev.preventDefault();
+    if (ev.repeat || resetHoldKeyActive) return;
+    resetHoldKeyActive = true;
+    startResetHold();
+  }
+
+  function handleResetKeyUp(ev: KeyboardEvent) {
+    if ((ev.key === ' ' || ev.key === 'Enter') && resetHoldKeyActive) {
+      ev.preventDefault();
+      stopResetHold();
+    }
+  }
+
   function requestClose(afterClose?: () => void) {
     if (isClosing) return;
+    stopResetHold();
     isClosing = true;
     isOpen = false;
     closeTimer = setTimeout(() => {
@@ -114,6 +182,7 @@
   }
 
   function handleConfirmReset() {
+    audioBridge.onHapticTick([16, 26, 20]);
     audioBridge.onClear();
     confirmingReset = false;
     requestClose(() => {
@@ -139,6 +208,7 @@
   });
 
   onDestroy(() => {
+    stopResetHold();
     if (closeTimer) clearTimeout(closeTimer);
   });
 </script>
@@ -229,6 +299,7 @@
           style:color={activeTab === 'guide' ? 'var(--cta-fg)' : 'var(--studio-ink)'}
           onclick={() => {
             audioBridge.onButtonTap();
+            stopResetHold();
             confirmingReset = false;
             activeTab = 'guide';
           }}
@@ -512,16 +583,35 @@
               <div class="mt-2.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  class="press-pill inline-flex h-9 items-center justify-center rounded-full bg-rose-600 px-3.5 font-display text-[12.5px] font-extrabold text-white shadow-xs"
-                  onclick={handleConfirmReset}
+                  data-hold-reset-btn="true"
+                  aria-label="Press and hold to erase all progress"
+                  class="hold-reset-btn relative inline-flex h-9 items-center justify-center overflow-hidden rounded-full border border-rose-600/45 bg-rose-600/14 px-4 font-display text-[12.5px] font-extrabold shadow-xs {resetHoldProgress > 0.42 ? 'text-white' : 'text-rose-700 dark:text-rose-200'}"
+                  style="-webkit-touch-callout: none; user-select: none; -webkit-user-select: none; touch-action: none;"
+                  onpointerdown={handleResetPointerDown}
+                  onpointerup={handleResetPointerEnd}
+                  onpointerleave={stopResetHold}
+                  onpointercancel={stopResetHold}
+                  onlostpointercapture={stopResetHold}
+                  onkeydown={handleResetKeyDown}
+                  onkeyup={handleResetKeyUp}
+                  onblur={stopResetHold}
+                  oncontextmenu={(ev) => ev.preventDefault()}
                 >
-                  Yes, reset progress
+                  <span
+                    aria-hidden="true"
+                    class="hold-reset-fill pointer-events-none absolute inset-0 origin-left"
+                    style="transform: scaleX({resetHoldProgress > 0.01 ? resetHoldProgress.toFixed(3) : 0}); transition: {holdingReset ? 'none' : 'transform 220ms var(--ease-out)'};"
+                  ></span>
+                  <span class="relative z-10 whitespace-nowrap">
+                    {holdingReset ? 'Hold to Erase…' : 'Hold to Erase'}
+                  </span>
                 </button>
                 <button
                   type="button"
                   class="tactile-btn h-9 rounded-full px-3.5 text-[12.5px]"
                   onclick={() => {
                     audioBridge.onButtonTap();
+                    stopResetHold();
                     confirmingReset = false;
                   }}
                 >
@@ -676,6 +766,10 @@
               </li>
               <li>
                 <strong>Drag</strong> across the slab with your knife to swirl pigments smooth.
+              </li>
+              <li>
+                <strong>Auto-Mix</strong> swirls unblended paint smooth in one tap—keep tapping
+                dollops to queue your next dab.
               </li>
               <li>
                 <strong>½ Toss Half</strong> halves blended paint so you can dial in delicate

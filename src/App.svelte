@@ -23,7 +23,11 @@
     type SolverResult,
     type StudioVibe,
   } from './engine/color';
-  import { SlabEngine, type SwirlReplayFrame } from './engine/slab';
+  import {
+    AUTO_MIX_SWIRL_DURATION_MS,
+    SlabEngine,
+    type SwirlReplayFrame,
+  } from './engine/slab';
   import { audioBridge, mountAudioEngine } from './lib/audioBridge';
   import {
     computeClosenessArc,
@@ -82,9 +86,20 @@
   let showSettings = $state(false);
   let showStudioTour = $state(false);
   let isFinishing = $state(false);
+  let isAutoMixing = $state(false);
+  let autoMixKnifePose = $state<SwirlReplayFrame | null>(null);
   let isReplayingOptimal = $state(false);
   let replayKnifePose = $state<SwirlReplayFrame | null>(null);
   let tossPulseKey = $state(0);
+
+  interface QueuedDab {
+    pigment: PigmentDef;
+    index: number;
+    origin?: { x: number; y: number };
+  }
+  let queuedDabs = $state<QueuedDab[]>([]);
+  let autoMixToken = 0;
+  let queuedDabTimers: ReturnType<typeof setTimeout>[] = [];
 
   let fullShakeKey = $state(0);
 
@@ -115,8 +130,15 @@
 
   const volume = $derived(totalVolume(mix));
   const isEmpty = $derived(isEmptyMix(mix));
-  const isTrayFull = $derived(!canAddDab(mix, 1.0) && !isFinishing && !isReplayingOptimal);
-  const canDab = $derived(canAddDab(mix, 1.0) && !isFinishing && !isReplayingOptimal);
+  const isTrayFull = $derived(
+    !canAddDab(mix, queuedDabs.length + 1.0) && !isFinishing && !isReplayingOptimal,
+  );
+  const canDab = $derived(
+    canAddDab(mix, queuedDabs.length + 1.0) && !isFinishing && !isReplayingOptimal,
+  );
+  const canAutoMix = $derived(
+    volume > 0 && !isBlended && !isAutoMixing && !isReplayingOptimal && !isFinishing,
+  );
   const closenessArc = $derived(computeClosenessArc(mix.history, target.hex));
   const canToss = $derived(isBlended && canTossHalf(mix));
   const belowTossMin = $derived(!isEmpty && isBlended && !canTossHalf(mix));
@@ -188,7 +210,11 @@
 
   function clearPendingTimers() {
     replayToken += 1;
+    autoMixToken += 1;
     slab.cancelSwirlMix();
+    isAutoMixing = false;
+    autoMixKnifePose = null;
+    queuedDabs = [];
     replayKnifePose = null;
     audioBridge.onKnifeEnd();
     if (finishTimer) {
@@ -199,10 +225,12 @@
       clearTimeout(tubeSqueezeTimer);
       tubeSqueezeTimer = null;
     }
-    for (const id of replayTimers) clearTimeout(replayTimers.length ? id : id);
+    for (const id of replayTimers) clearTimeout(id);
     for (const id of dropTimers) clearTimeout(id);
+    for (const id of queuedDabTimers) clearTimeout(id);
     replayTimers = [];
     dropTimers = [];
+    queuedDabTimers = [];
     tubeSqueezeEvent = null;
     plopEvents = [];
   }
@@ -338,14 +366,7 @@
     showToast('Slab full — tap ½ Toss Half or Done', { durationMs: 1900 });
   }
 
-  function handleAddDab(pigment: PigmentDef, index: number, _origin?: { x: number; y: number }) {
-    if (!canDab) {
-      if (isTrayFull) handleFullTrayTap();
-      return;
-    }
-    audioBridge.unlock();
-    markOnboardingSeen();
-
+  function applyDabToSlab(pigment: PigmentDef, index: number) {
     const nextMix = addDab(mix, pigment.id, 1.0);
     if (nextMix === mix) return;
     mix = nextMix;
@@ -358,8 +379,86 @@
     audioBridge.onDab(index, totalVolume(nextMix));
   }
 
+  function drainQueuedDabs(pending: readonly QueuedDab[], myToken: number) {
+    pending.forEach((item, idx) => {
+      if (idx === 0) {
+        if (myToken !== autoMixToken || isFinishing || isReplayingOptimal) return;
+        applyDabToSlab(item.pigment, item.index);
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (myToken !== autoMixToken || isFinishing || isReplayingOptimal) return;
+        applyDabToSlab(item.pigment, item.index);
+      }, idx * 130);
+      queuedDabTimers.push(timer);
+    });
+  }
+
+  function handleAddDab(pigment: PigmentDef, index: number, origin?: { x: number; y: number }) {
+    if (!canDab) {
+      if (isTrayFull) handleFullTrayTap();
+      return;
+    }
+    audioBridge.unlock();
+    markOnboardingSeen();
+
+    if (isAutoMixing) {
+      queuedDabs = [...queuedDabs, { pigment, index, origin }];
+      audioBridge.onHapticTick(8);
+      return;
+    }
+
+    applyDabToSlab(pigment, index);
+  }
+
+  function handleAutoMix() {
+    if (!canAutoMix) return;
+    audioBridge.unlock();
+    markOnboardingSeen();
+    activeToast = null;
+
+    const currentMixHex = mixPigmentsToHex(mix);
+    if (currentMixHex) {
+      slab.setTargetColor(hexToSRGB(currentMixHex));
+    }
+
+    const myToken = ++autoMixToken;
+    isAutoMixing = true;
+    queuedDabs = [];
+    audioBridge.onKnifeStart();
+
+    let lastAudioMs = 0;
+    const swirlDurationMs = prefersReducedMotion() ? 260 : AUTO_MIX_SWIRL_DURATION_MS;
+
+    void slab
+      .animateSwirlMix(swirlDurationMs, (frame) => {
+        if (myToken !== autoMixToken) return;
+        autoMixKnifePose = frame;
+        const now = performance.now();
+        if (now - lastAudioMs >= 45) {
+          lastAudioMs = now;
+          const speedPxPerMs = Math.max(0.12, Math.min(1.4, frame.speed));
+          audioBridge.onKnifeMove(speedPxPerMs, true);
+        }
+      })
+      .then(() => {
+        if (myToken !== autoMixToken) return;
+        autoMixKnifePose = null;
+        isAutoMixing = false;
+        audioBridge.onKnifeEnd();
+        syncBlendFromSlab();
+        audioBridge.onHapticTick(10);
+
+        const pending = queuedDabs;
+        queuedDabs = [];
+        if (pending.length > 0) {
+          drainQueuedDabs(pending, myToken);
+        }
+      });
+  }
+
   function handleUndo() {
-    if (mix.history.length === 0 || isFinishing || isReplayingOptimal) return;
+    if (mix.history.length === 0 || isFinishing || isReplayingOptimal || isAutoMixing) return;
     audioBridge.unlock();
     activeToast = null;
 
@@ -375,7 +474,7 @@
   }
 
   function handleClearSlab() {
-    if (isEmpty || isFinishing || isReplayingOptimal) return;
+    if (isEmpty || isFinishing || isReplayingOptimal || isAutoMixing) return;
     audioBridge.unlock();
 
     const nextMix = clearMix(mix);
@@ -392,7 +491,7 @@
   }
 
   function handleTossHalf() {
-    if (!canToss || isFinishing || isReplayingOptimal) return;
+    if (!canToss || isFinishing || isReplayingOptimal || isAutoMixing) return;
     audioBridge.unlock();
     activeToast = null;
 
@@ -440,7 +539,7 @@
   }
 
   function handleDone() {
-    if (isEmpty || isFinishing || isReplayingOptimal) return;
+    if (isEmpty || isFinishing || isReplayingOptimal || isAutoMixing) return;
     audioBridge.unlock();
     activeToast = null;
     if (typeof document !== 'undefined') {
@@ -655,12 +754,16 @@
       {tossPulseKey}
       {isReplayingOptimal}
       {replayKnifePose}
+      {canAutoMix}
+      {isAutoMixing}
+      {autoMixKnifePose}
       {plopEvents}
       {tubeSqueezeEvent}
       onBlendedChange={(blended) => {
         isBlended = blended;
       }}
       onFirstInteraction={markOnboardingSeen}
+      onAutoMix={handleAutoMix}
     />
   </section>
 
@@ -680,7 +783,7 @@
     canTossHalf={canToss}
     {belowTossMin}
     canDone={!isEmpty}
-    busy={isFinishing || isReplayingOptimal}
+    busy={isFinishing || isReplayingOptimal || isAutoMixing}
     onUndo={handleUndo}
     onClear={handleClearSlab}
     onTossHalf={handleTossHalf}

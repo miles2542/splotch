@@ -18,6 +18,7 @@ export interface AudioCallbacks {
   onFinishBlend?(): void;
   onReveal?(score: number): void;
   onButtonTap?(): void;
+  onHapticTick?(pattern?: number | number[]): void;
   onErrorBonk?(): void;
 }
 
@@ -95,6 +96,9 @@ export function mountAudioEngine(options: AudioEngineOptions = {}): () => void {
     },
     onButtonTap: () => {
       engine.playUiClick();
+    },
+    onHapticTick: (pattern?: number | number[]) => {
+      engine.playHapticTick(pattern);
     },
     onErrorBonk: () => {
       engine.playErrorBonk();
@@ -175,6 +179,10 @@ export const audioBridge: Required<AudioCallbacks> = {
   onButtonTap() {
     if (mutedState) return;
     activeCallbacks.onButtonTap?.();
+  },
+  onHapticTick(pattern?: number | number[]) {
+    if (mutedState) return;
+    activeCallbacks.onHapticTick?.(pattern);
   },
   onErrorBonk() {
     if (mutedState) return;

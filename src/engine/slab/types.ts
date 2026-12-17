@@ -84,6 +84,7 @@ export interface SwirlReplayFrame {
   readonly bladeX: number;
   readonly bladeY: number;
   readonly angle: number;
+  readonly speed: number;
   readonly blendProgress: number;
   readonly isBlended: boolean;
   readonly knifeTipRgb: RgbTuple;

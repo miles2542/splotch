@@ -10,6 +10,7 @@ import {
   totalVolume,
 } from '../../color';
 import {
+  AUTO_MIX_SWIRL_DURATION_MS,
   computeHomogeneityFromRgba,
   computeKnifeOverlayGeometry,
   DAB_BOUND_MAX,
@@ -528,5 +529,56 @@ describe('SlabEngine', () => {
     expect(engine.isBlended()).toBe(true);
     expect(engine.getBlendProgress()).toBe(1);
     expect(engine.getKnifeTipColor()).toEqual(target);
+  });
+
+  it('varies 880ms Auto-Mix swirl trajectories per invocation, reports velocity, and stays undo-safe after Toss Half or queued dab', async () => {
+    expect(AUTO_MIX_SWIRL_DURATION_MS).toBe(880);
+
+    const engine = new SlabEngine();
+    engine.mount(createHeadlessCanvas(), { surfaceColor: '#EFECE6', autoResize: false });
+
+    const yellow = hexToSRGB(PIGMENT_BY_ID.hansa_yellow.hex);
+    const blue = hexToSRGB(PIGMENT_BY_ID.phthalo_blue.hex);
+    const red = hexToSRGB(PIGMENT_BY_ID.cadmium_red.hex);
+    const greenTarget: RgbTuple = [46, 122, 72];
+
+    engine.setTargetColor(greenTarget);
+    engine.dropDab(yellow, 0.42, 0.5);
+    engine.dropDab(blue, 0.58, 0.5);
+    expect(engine.isBlended()).toBe(false);
+
+    const run1: SwirlReplayFrame[] = [];
+    await engine.animateSwirlMix(AUTO_MIX_SWIRL_DURATION_MS, (f) => run1.push(f));
+    expect(engine.isBlended()).toBe(true);
+    expect(run1.length).toBeGreaterThanOrEqual(40);
+    expect(run1.every((f) => Number.isFinite(f.speed) && f.speed > 0)).toBe(true);
+
+    // Toss half after Auto-Mix -> Undo restores blended 2-dab state cleanly
+    engine.tossHalf();
+    expect(engine.getVolume()).toBeCloseTo(1, 6);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getVolume()).toBeCloseTo(2, 6);
+    expect(engine.isBlended()).toBe(true);
+
+    // Queued dab right after Auto-Mix -> unblended -> second Auto-Mix uses varied path -> Undo restores blended 2-dab state
+    engine.dropDab(red, 0.5, 0.44);
+    expect(engine.isBlended()).toBe(false);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getVolume()).toBeCloseTo(2, 6);
+    expect(engine.isBlended()).toBe(true);
+
+    engine.dropDab(red, 0.5, 0.44);
+    const run2: SwirlReplayFrame[] = [];
+    await engine.animateSwirlMix(AUTO_MIX_SWIRL_DURATION_MS, (f) => run2.push(f));
+    expect(engine.isBlended()).toBe(true);
+
+    // Per-invocation phase/direction variation ensures repeated Auto-Mix calls follow distinct paths
+    const diff = run1.reduce(
+      (acc, f, i) => acc + Math.hypot(f.bladeX - run2[i].bladeX, f.bladeY - run2[i].bladeY),
+      0,
+    );
+    expect(diff).toBeGreaterThan(1.0);
+
+    engine.destroy();
   });
 });

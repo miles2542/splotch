@@ -363,6 +363,11 @@ export class AudioEngine {
     synthUiClick(this.ctx!, this.masterGain!, this.pinkNoiseBuffer!);
   }
 
+  playHapticTick(pattern: HapticPattern = 8): void {
+    if (this._destroyed) return;
+    this.triggerHaptic(pattern);
+  }
+
   playSubmitStamp(): void {
     if (this._destroyed || this._muted) return;
     this.triggerHaptic(18);

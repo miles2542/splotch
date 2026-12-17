@@ -757,6 +757,74 @@ a:focus-visible,
     opacity 200ms var(--ease-out);
 }
 
+/* Contextual Auto-Mix floating ceramic pill (high contrast across Light #EFECE6, Dark N5 #777777, Dim #535353) */
+.auto-mix-pill {
+  background-color: var(--btn-bg);
+  color: var(--btn-fg);
+  border: 1px solid var(--btn-border);
+  box-shadow:
+    inset 0 1px 0 var(--btn-sheen),
+    0 2px 0 var(--btn-ledge),
+    0 6px 16px -4px rgba(24, 20, 16, 0.24);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px) scale(0.92);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out),
+    box-shadow 130ms var(--ease-out),
+    visibility 0ms linear 180ms;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.auto-mix-pill[data-visible='true'] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out),
+    box-shadow 130ms var(--ease-out),
+    visibility 0ms linear 0ms;
+}
+
+.auto-mix-pill[data-visible='true']:active:not(:disabled) {
+  transform: translateY(1.5px) scale(0.97);
+  box-shadow:
+    inset 0 1px 0 var(--btn-sheen),
+    0 0.5px 0 var(--btn-ledge),
+    0 2px 6px -2px rgba(24, 20, 16, 0.22);
+}
+
+[data-theme='dark'] .auto-mix-pill {
+  border-color: rgba(255, 248, 238, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 0 #11100F,
+    0 8px 18px -4px rgba(0, 0, 0, 0.42);
+}
+
+/* Tap-then-Hold ceramic-crimson destructive confirmation button */
+.hold-reset-btn {
+  transition:
+    color 120ms var(--ease-subtle),
+    transform 130ms var(--ease-out),
+    border-color 150ms var(--ease-subtle);
+  cursor: pointer;
+}
+
+.hold-reset-btn:active {
+  transform: scale(0.985);
+}
+
+.hold-reset-fill {
+  background: linear-gradient(90deg, #BE123C 0%, #E11D48 100%);
+  will-change: transform;
+}
+
 /* Reduced motion: clean 160ms opacity crossfades, zero vestibular transform motion */
 @media (prefers-reduced-motion: reduce) {
   .tactile-btn,
@@ -817,6 +885,24 @@ a:focus-visible,
   .tray-label-pill[data-visible='true'] {
     transform: translateX(-50%) !important;
     transition: opacity 150ms ease !important;
+  }
+
+  .auto-mix-pill,
+  .auto-mix-pill[data-visible='true'] {
+    transform: none !important;
+    transition:
+      opacity 160ms ease,
+      visibility 0ms linear 160ms !important;
+  }
+
+  .auto-mix-pill[data-visible='true'] {
+    transition:
+      opacity 160ms ease,
+      visibility 0ms linear 0ms !important;
+  }
+
+  .hold-reset-btn:active {
+    transform: none !important;
   }
 
   .animate-dollop-squish,
