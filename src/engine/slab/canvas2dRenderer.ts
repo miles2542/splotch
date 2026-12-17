@@ -1,0 +1,288 @@
+import type {
+  DabPlacement,
+  KnifeStrokeParams,
+  ReadonlyRgbTuple,
+  SlabRenderer,
+} from './types';
+
+function clampByte(v: number): number {
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+function rgbCss(rgb: ReadonlyRgbTuple, alpha = 1): string {
+  const r = clampByte(rgb[0]);
+  const g = clampByte(rgb[1]);
+  const b = clampByte(rgb[2]);
+  return alpha >= 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(4)})`;
+}
+
+/**
+ * Canvas2D fallback impasto renderer implementing the exact SlabRenderer contract.
+ * Maintains a separate offscreen paint buffer so neutral studio ridge highlights
+ * and perimeter AO never bias the underlying flat pigment color.
+ */
+export class Canvas2DSlabRenderer implements SlabRenderer {
+  readonly backend = 'canvas2d' as const;
+
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private paintCanvas: HTMLCanvasElement | null = null;
+  private paintCtx: CanvasRenderingContext2D | null = null;
+
+  private width = 300;
+  private height = 300;
+  private dpr = 1;
+  private surfaceRgb: [number, number, number] = [239, 236, 230];
+  private activeCutProgress: number | null = null;
+
+  constructor(canvas: HTMLCanvasElement, initialSurfaceRgb: ReadonlyRgbTuple) {
+    const ctx =
+      (canvas.getContext('2d', { alpha: false, colorSpace: 'srgb' }) as CanvasRenderingContext2D | null) ??
+      canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas2D context unavailable');
+    }
+    this.canvas = canvas;
+    this.ctx = ctx;
+    this.surfaceRgb = [initialSurfaceRgb[0], initialSurfaceRgb[1], initialSurfaceRgb[2]];
+    this.initBackingBuffer();
+  }
+
+  private initBackingBuffer(): void {
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const offscreen = document.createElement('canvas');
+      const offCtx =
+        (offscreen.getContext('2d', { colorSpace: 'srgb' }) as CanvasRenderingContext2D | null) ??
+        offscreen.getContext('2d');
+      if (offCtx) {
+        this.paintCanvas = offscreen;
+        this.paintCtx = offCtx;
+      }
+    }
+  }
+
+  resize(cssWidth: number, cssHeight: number, dpr: number): void {
+    const safeDpr = Math.max(1, Math.min(dpr, 2));
+    const pixelW = Math.max(1, Math.round(cssWidth * safeDpr));
+    const pixelH = Math.max(1, Math.round(cssHeight * safeDpr));
+    this.dpr = safeDpr;
+
+    if (this.width === pixelW && this.height === pixelH) return;
+
+    // Preserve existing paint layer across resize if backing canvas exists.
+    let snapshot: HTMLCanvasElement | null = null;
+    if (this.paintCanvas && this.paintCtx && this.width > 0 && this.height > 0) {
+      if (typeof document !== 'undefined') {
+        snapshot = document.createElement('canvas');
+        snapshot.width = this.paintCanvas.width;
+        snapshot.height = this.paintCanvas.height;
+        const snapCtx = snapshot.getContext('2d');
+        snapCtx?.drawImage(this.paintCanvas, 0, 0);
+      }
+    }
+
+    this.width = pixelW;
+    this.height = pixelH;
+    this.canvas.width = pixelW;
+    this.canvas.height = pixelH;
+
+    if (this.paintCanvas && this.paintCtx) {
+      this.paintCanvas.width = pixelW;
+      this.paintCanvas.height = pixelH;
+      if (snapshot && snapshot.width > 0 && snapshot.height > 0) {
+        this.paintCtx.drawImage(snapshot, 0, 0, pixelW, pixelH);
+      }
+    }
+  }
+
+  setSurfaceColor(rgb: ReadonlyRgbTuple): void {
+    this.surfaceRgb = [rgb[0], rgb[1], rgb[2]];
+  }
+
+  dropDab(dab: DabPlacement): void {
+    const target = this.paintCtx ?? this.ctx;
+    const minDim = Math.min(this.width, this.height);
+    const cx = dab.x * this.width;
+    const cy = dab.y * this.height;
+    const r = dab.radius * minDim;
+
+    target.save();
+
+    // Organic thick impasto silhouette (multi-harmonic wobble around circle)
+    target.beginPath();
+    const steps = 28;
+    for (let i = 0; i <= steps; i++) {
+      const theta = (i / steps) * Math.PI * 2;
+      const wobble =
+        1 +
+        0.075 * Math.sin(theta * 3 + dab.seed * 6.28) +
+        0.045 * Math.cos(theta * 5 - dab.seed * 11.3);
+      const px = cx + Math.cos(theta) * r * wobble;
+      const py = cy + Math.sin(theta) * r * wobble;
+      if (i === 0) target.moveTo(px, py);
+      else target.lineTo(px, py);
+    }
+    target.closePath();
+
+    // Exact sRGB pigment base (strictly neutral, zero color shift)
+    target.fillStyle = rgbCss(dab.rgb);
+    target.fill();
+
+    // Neutral achromatic perimeter shadow (bottom-right) & studio specular arc (top-left)
+    target.clip();
+    const shadowGrad = target.createRadialGradient(
+      cx - r * 0.22,
+      cy - r * 0.22,
+      r * 0.2,
+      cx,
+      cy,
+      r * 1.12,
+    );
+    shadowGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    shadowGrad.addColorStop(0.76, 'rgba(0, 0, 0, 0)');
+    shadowGrad.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
+    target.fillStyle = shadowGrad;
+    target.fillRect(cx - r * 1.2, cy - r * 1.2, r * 2.4, r * 2.4);
+
+    // Sculpted upper-left wet-paint ridge highlight (pure achromatic white)
+    target.beginPath();
+    target.arc(cx - r * 0.22, cy - r * 0.24, r * 0.52, Math.PI * 0.95, Math.PI * 1.62);
+    target.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    target.lineWidth = Math.max(1.5, r * 0.11);
+    target.lineCap = 'round';
+    target.stroke();
+
+    target.restore();
+  }
+
+  strokeKnife(params: KnifeStrokeParams): void {
+    const target = this.paintCtx ?? this.ctx;
+    const minDim = Math.min(this.width, this.height);
+    const x0 = params.x0 * this.width;
+    const y0 = params.y0 * this.height;
+    const x1 = params.x1 * this.width;
+    const y1 = params.y1 * this.height;
+    const bladePx = Math.max(6, params.bladeWidth * minDim);
+
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.5) return;
+
+    const nx = -dy / dist;
+    const ny = dx / dist;
+
+    target.save();
+
+    // Pull smeared corridor toward analytical target color as mixing progresses.
+    if (params.targetRgb) {
+      const pullAlpha = Math.max(0.06, Math.min(0.65, params.pullStrength * (0.35 + params.mixProgress * 0.65)));
+      target.beginPath();
+      target.moveTo(x0, y0);
+      target.lineTo(x1, y1);
+      target.strokeStyle = rgbCss(params.targetRgb, pullAlpha);
+      target.lineWidth = bladePx;
+      target.lineCap = 'round';
+      target.stroke();
+    }
+
+    // Parallel palette-knife impasto ridges (pure achromatic white/black micro-striations)
+    const ridgeCount = 4;
+    for (let i = 0; i < ridgeCount; i++) {
+      const t = (i / (ridgeCount - 1)) * 2 - 1; // -1..1 across blade
+      const offset = t * bladePx * 0.42;
+      const ox = nx * offset;
+      const oy = ny * offset;
+
+      // Lit crest (neutral white)
+      target.beginPath();
+      target.moveTo(x0 + ox - nx * 0.8 * this.dpr, y0 + oy - ny * 0.8 * this.dpr);
+      target.lineTo(x1 + ox - nx * 0.8 * this.dpr, y1 + oy - ny * 0.8 * this.dpr);
+      target.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      target.lineWidth = Math.max(1, 1.2 * this.dpr);
+      target.lineCap = 'round';
+      target.stroke();
+
+      // Shadow trough (neutral black)
+      target.beginPath();
+      target.moveTo(x0 + ox + nx * 0.8 * this.dpr, y0 + oy + ny * 0.8 * this.dpr);
+      target.lineTo(x1 + ox + nx * 0.8 * this.dpr, y1 + oy + ny * 0.8 * this.dpr);
+      target.strokeStyle = 'rgba(0, 0, 0, 0.10)';
+      target.lineWidth = Math.max(1, 1.2 * this.dpr);
+      target.lineCap = 'round';
+      target.stroke();
+    }
+
+    target.restore();
+  }
+
+  applyTossHalf(cutProgress: number, commit: boolean): void {
+    const p = Math.max(0, Math.min(1, cutProgress));
+    this.activeCutProgress = commit ? null : p;
+
+    if (commit && this.paintCtx) {
+      // Cleanly remove the right half of the paint slab along x = 0.5
+      const cutX = Math.floor(this.width * 0.5);
+      this.paintCtx.clearRect(cutX, 0, this.width - cutX, this.height);
+    }
+  }
+
+  applyFinishBlend(targetRgb: ReadonlyRgbTuple, blendStep: number): void {
+    if (!this.paintCtx) return;
+    const alpha = Math.max(0.05, Math.min(1, blendStep));
+    // Source-atop fills only existing paint pixels, converging flat areas to exact target sRGB.
+    this.paintCtx.save();
+    this.paintCtx.globalCompositeOperation = 'source-atop';
+    this.paintCtx.fillStyle = rgbCss(targetRgb, alpha);
+    this.paintCtx.fillRect(0, 0, this.width, this.height);
+    this.paintCtx.restore();
+  }
+
+  clear(): void {
+    this.activeCutProgress = null;
+    if (this.paintCtx) {
+      this.paintCtx.clearRect(0, 0, this.width, this.height);
+    }
+  }
+
+  render(): void {
+    // Paint neutral ceramic/gray/slate slab surface
+    this.ctx.fillStyle = rgbCss(this.surfaceRgb);
+    this.ctx.fillRect(0, 0, this.width, this.height);
+
+    if (!this.paintCanvas) return;
+
+    if (this.activeCutProgress !== null) {
+      const cutX = Math.floor(this.width * 0.5);
+      const slideOffset = this.activeCutProgress * this.width * 0.55;
+
+      // Stationary left half
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(0, 0, cutX, this.height);
+      this.ctx.clip();
+      this.ctx.drawImage(this.paintCanvas, 0, 0);
+      this.ctx.restore();
+
+      // Swept-away right half
+      this.ctx.save();
+      this.ctx.globalAlpha = Math.max(0, 1 - this.activeCutProgress * 1.15);
+      this.ctx.beginPath();
+      this.ctx.rect(cutX + slideOffset, 0, this.width - cutX, this.height);
+      this.ctx.clip();
+      this.ctx.drawImage(this.paintCanvas, slideOffset, -slideOffset * 0.08);
+      this.ctx.restore();
+    } else {
+      this.ctx.drawImage(this.paintCanvas, 0, 0);
+    }
+  }
+
+  destroy(): void {
+    if (this.paintCanvas) {
+      this.paintCanvas.width = 0;
+      this.paintCanvas.height = 0;
+      this.paintCanvas = null;
+      this.paintCtx = null;
+    }
+  }
+}
