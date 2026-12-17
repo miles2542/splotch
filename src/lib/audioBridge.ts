@@ -1,0 +1,150 @@
+import { AudioEngine, type AudioEngineOptions } from '../engine/audio';
+
+export interface AudioCallbacks {
+  unlock?(): void;
+  setMuted?(muted: boolean): void;
+  isMuted?(): boolean;
+  onDab?(pigmentIndex?: number, totalVolume?: number): void;
+  onKnifeStart?(): void;
+  onKnifeMove?(speed: number, hasPaint: boolean): void;
+  onKnifeEnd?(): void;
+  onTossHalf?(): void;
+  onUndo?(): void;
+  onClear?(): void;
+  onFinishBlend?(): void;
+  onReveal?(score: number): void;
+  onButtonTap?(): void;
+  onErrorBonk?(): void;
+}
+
+let mutedState = false;
+let activeCallbacks: AudioCallbacks = {};
+let singletonEngine: AudioEngine | null = null;
+
+export function registerAudioCallbacks(callbacks: AudioCallbacks): void {
+  activeCallbacks = callbacks;
+  activeCallbacks.setMuted?.(mutedState);
+}
+
+/**
+ * Mounts and wires the singleton AudioEngine into audioBridge.
+ * Returns a cleanup callback that stops active loops, unregisters callbacks,
+ * and destroys the Web Audio graph cleanly on unmount.
+ */
+export function mountAudioEngine(options: AudioEngineOptions = {}): () => void {
+  if (singletonEngine && !singletonEngine.isDestroyed) {
+    singletonEngine.destroy();
+  }
+
+  const engine = new AudioEngine(options);
+  singletonEngine = engine;
+  mutedState = options.initialMuted ?? engine.muted;
+
+  registerAudioCallbacks({
+    unlock: () => {
+      engine.unlock();
+    },
+    setMuted: (muted: boolean) => {
+      engine.setMuted(muted);
+    },
+    isMuted: () => engine.muted,
+    onDab: (pigmentIndex?: number) => {
+      engine.playDollopTap(pigmentIndex);
+    },
+    onKnifeStart: () => {
+      engine.unlock();
+    },
+    onKnifeMove: (speed: number, hasPaint: boolean) => {
+      engine.updateKnifeScrape(speed, hasPaint);
+    },
+    onKnifeEnd: () => {
+      engine.stopKnifeScrape();
+    },
+    onTossHalf: () => {
+      engine.playTossHalf();
+    },
+    onUndo: () => {
+      engine.playUndo();
+    },
+    onClear: () => {
+      engine.playClear();
+    },
+    onFinishBlend: () => {
+      engine.playSubmitStamp();
+    },
+    onReveal: (score: number) => {
+      engine.playReveal(score);
+    },
+    onButtonTap: () => {
+      engine.playUiClick();
+    },
+    onErrorBonk: () => {
+      engine.playErrorBonk();
+    },
+  });
+
+  return () => {
+    engine.stopKnifeScrape();
+    engine.destroy();
+    if (singletonEngine === engine) {
+      singletonEngine = null;
+      activeCallbacks = {};
+    }
+  };
+}
+
+export const audioBridge: Required<AudioCallbacks> = {
+  unlock() {
+    activeCallbacks.unlock?.();
+  },
+  setMuted(muted: boolean) {
+    mutedState = muted;
+    activeCallbacks.setMuted?.(muted);
+  },
+  isMuted() {
+    return activeCallbacks.isMuted ? activeCallbacks.isMuted() : mutedState;
+  },
+  onDab(pigmentIndex = 0, totalVolume = 1) {
+    if (mutedState) return;
+    activeCallbacks.onDab?.(pigmentIndex, totalVolume);
+  },
+  onKnifeStart() {
+    if (mutedState) return;
+    activeCallbacks.onKnifeStart?.();
+  },
+  onKnifeMove(speed: number, hasPaint: boolean) {
+    if (mutedState) return;
+    activeCallbacks.onKnifeMove?.(speed, hasPaint);
+  },
+  onKnifeEnd() {
+    activeCallbacks.onKnifeEnd?.();
+  },
+  onTossHalf() {
+    if (mutedState) return;
+    activeCallbacks.onTossHalf?.();
+  },
+  onUndo() {
+    if (mutedState) return;
+    activeCallbacks.onUndo?.();
+  },
+  onClear() {
+    if (mutedState) return;
+    activeCallbacks.onClear?.();
+  },
+  onFinishBlend() {
+    if (mutedState) return;
+    activeCallbacks.onFinishBlend?.();
+  },
+  onReveal(score: number) {
+    if (mutedState) return;
+    activeCallbacks.onReveal?.(score);
+  },
+  onButtonTap() {
+    if (mutedState) return;
+    activeCallbacks.onButtonTap?.();
+  },
+  onErrorBonk() {
+    if (mutedState) return;
+    activeCallbacks.onErrorBonk?.();
+  },
+};

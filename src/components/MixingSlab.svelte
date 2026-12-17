@@ -1,0 +1,407 @@
+<script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
+  import { SlabEngine, type RgbTuple } from '../engine/slab';
+  import type { Handedness } from '../lib/gameState';
+  import { audioBridge } from '../lib/audioBridge';
+
+  interface Props {
+    slab: SlabEngine;
+    surfaceHex: string;
+    handedness: Handedness;
+    isEmpty: boolean;
+    dabCount: number;
+    mixProgress: number;
+    showOnboarding: boolean;
+    tossPulseKey: number;
+    isReplayingOptimal: boolean;
+    onMixProgressChange: (progress: number) => void;
+    onFirstInteraction: () => void;
+  }
+
+  let {
+    slab,
+    surfaceHex,
+    handedness,
+    isEmpty,
+    dabCount,
+    mixProgress,
+    showOnboarding,
+    tossPulseKey,
+    isReplayingOptimal,
+    onMixProgressChange,
+    onFirstInteraction,
+  }: Props = $props();
+
+  let containerEl: HTMLDivElement | undefined = $state();
+  let canvasEl: HTMLCanvasElement | undefined = $state();
+
+  // Animated palette knife overlay state
+  let knifeDragging = $state(false);
+  let knifeVisible = $state(false);
+  let knifeParked = $state(false);
+  let knifeX = $state(0.86);
+  let knifeY = $state(0.86);
+  let knifeTiltDeg = $state(0);
+  let knifeTipRgb = $state<RgbTuple>([230, 226, 220]);
+
+  let activePointerId: number | null = null;
+  let lastNormX = 0;
+  let lastNormY = 0;
+  let lastTimeMs = 0;
+
+  let showTossBadge = $state(false);
+  let tossBadgeTimer: ReturnType<typeof setTimeout> | null = null;
+  let scrapeIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let parkTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearParkTimer() {
+    if (parkTimer) {
+      clearTimeout(parkTimer);
+      parkTimer = null;
+    }
+  }
+
+  function scheduleKnifePark() {
+    clearParkTimer();
+    parkTimer = setTimeout(() => {
+      parkTimer = null;
+      if (activePointerId !== null) return;
+      knifeParked = true;
+      knifeX = handedness === 'left' ? 0.14 : 0.86;
+      knifeY = 0.86;
+      knifeTiltDeg = 0;
+    }, 350);
+  }
+
+  function clearScrapeIdleTimer() {
+    if (scrapeIdleTimer) {
+      clearTimeout(scrapeIdleTimer);
+      scrapeIdleTimer = null;
+    }
+  }
+
+  const knifeTipCss = $derived(
+    `rgb(${knifeTipRgb[0]}, ${knifeTipRgb[1]}, ${knifeTipRgb[2]})`,
+  );
+
+  // Show mix-readiness pill only when 2+ dabs are on slab and not replaying
+  const showReadiness = $derived(!isEmpty && dabCount >= 2 && !isReplayingOptimal);
+  const isReady = $derived(mixProgress >= 0.72);
+
+  onMount(() => {
+    if (!canvasEl) return;
+    slab.mount(canvasEl, { surfaceColor: surfaceHex });
+  });
+
+  onDestroy(() => {
+    if (tossBadgeTimer) clearTimeout(tossBadgeTimer);
+    clearScrapeIdleTimer();
+    clearParkTimer();
+    audioBridge.onKnifeEnd();
+    slab.destroy();
+  });
+
+  $effect(() => {
+    slab.setSurfaceColor(surfaceHex);
+  });
+
+  $effect(() => {
+    if (tossPulseKey > 0) {
+      showTossBadge = true;
+      if (tossBadgeTimer) clearTimeout(tossBadgeTimer);
+      tossBadgeTimer = setTimeout(() => {
+        showTossBadge = false;
+      }, 680);
+    }
+  });
+
+  $effect(() => {
+    if (isEmpty) {
+      clearParkTimer();
+      knifeVisible = false;
+      knifeDragging = false;
+      knifeParked = false;
+    } else {
+      knifeTipRgb = slab.getKnifeTipColor();
+    }
+  });
+
+  function getNormalizedCoords(ev: PointerEvent): { x: number; y: number } {
+    if (!containerEl) return { x: 0.5, y: 0.5 };
+    const rect = containerEl.getBoundingClientRect();
+    const x = Math.max(0.02, Math.min(0.98, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+    const y = Math.max(0.02, Math.min(0.98, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+    return { x, y };
+  }
+
+  function handlePointerDown(ev: PointerEvent) {
+    if (isReplayingOptimal) return;
+    if (activePointerId !== null) return;
+    activePointerId = ev.pointerId;
+    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+
+    audioBridge.unlock();
+    onFirstInteraction();
+
+    const { x, y } = getNormalizedCoords(ev);
+    lastNormX = x;
+    lastNormY = y;
+    lastTimeMs = performance.now();
+
+    clearParkTimer();
+    knifeX = x;
+    knifeY = y;
+    knifeDragging = true;
+    knifeParked = false;
+    knifeVisible = true;
+    knifeTipRgb = slab.getKnifeTipColor();
+    audioBridge.onKnifeStart();
+  }
+
+  function handlePointerMove(ev: PointerEvent) {
+    if (activePointerId !== ev.pointerId || isReplayingOptimal) return;
+    const { x, y } = getNormalizedCoords(ev);
+    const now = performance.now();
+    const dt = Math.max(4, now - lastTimeMs);
+
+    const dx = x - lastNormX;
+    const dy = y - lastNormY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 0.002) {
+      const speed = Math.min(3.5, (dist / dt) * 160);
+      const rect = containerEl?.getBoundingClientRect();
+      const pixelDist = rect
+        ? Math.hypot(dx * Math.max(1, rect.width), dy * Math.max(1, rect.height))
+        : dist * 360;
+      const speedPxPerMs = pixelDist / dt;
+      const angle = Math.atan2(dy, dx);
+
+      slab.strokeKnife(lastNormX, lastNormY, x, y, speed, angle);
+      onMixProgressChange(slab.getMixProgress());
+      knifeTipRgb = slab.getKnifeTipColor();
+
+      // Subtle springy wrist tilt along horizontal travel
+      const rawTilt = Math.max(-18, Math.min(18, dx * 220));
+      knifeTiltDeg = knifeTiltDeg * 0.65 + rawTilt * 0.35;
+
+      audioBridge.onKnifeMove(speedPxPerMs, !isEmpty);
+      clearScrapeIdleTimer();
+      scrapeIdleTimer = setTimeout(() => {
+        scrapeIdleTimer = null;
+        if (activePointerId !== null) {
+          audioBridge.onKnifeMove(0, !isEmpty);
+        }
+      }, 75);
+
+      lastNormX = x;
+      lastNormY = y;
+      lastTimeMs = now;
+    }
+
+    knifeX = x;
+    knifeY = y;
+  }
+
+  function handlePointerEnd(ev: PointerEvent) {
+    if (activePointerId !== ev.pointerId) return;
+    activePointerId = null;
+    knifeDragging = false;
+    knifeTiltDeg = 0;
+    clearScrapeIdleTimer();
+    audioBridge.onKnifeEnd();
+    scheduleKnifePark();
+  }
+
+  // Knife orientation: Right-handed points blade upper-left, handle lower-right.
+  // Left-handed mirrors horizontally so the handle extends lower-left.
+  const knifeTransform = $derived(() => {
+    const flip = handedness === 'left' ? -1 : 1;
+    const baseTilt = knifeTiltDeg * flip;
+    const scale = knifeDragging ? 1.0 : 0.94;
+    return `translate(-18%, -16%) scaleX(${flip}) rotate(${baseTilt.toFixed(1)}deg) scale(${scale})`;
+  });
+</script>
+
+<div
+  bind:this={containerEl}
+  role="application"
+  aria-label="Paint mixing slab"
+  class="relative flex-1 min-h-0 w-full overflow-hidden rounded-b-[20px]"
+  style="background-color: var(--island-slab); touch-action: none; overscroll-behavior: none;"
+  onpointerdown={handlePointerDown}
+  onpointermove={handlePointerMove}
+  onpointerup={handlePointerEnd}
+  onpointercancel={handlePointerEnd}
+  onlostpointercapture={handlePointerEnd}
+>
+  <canvas
+    bind:this={canvasEl}
+    class="block h-full w-full"
+    style="touch-action: none;"
+  ></canvas>
+
+  <!-- 1-time 5-word teach-by-doing onboarding cue (no modal wall) -->
+  {#if showOnboarding && isEmpty}
+    <div
+      class="pointer-events-none absolute inset-0 flex items-center justify-center p-6"
+    >
+      <div
+        class="rounded-full border-[1.5px] px-4 py-2 font-display text-[14px] font-extrabold shadow-sm"
+        style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
+      >
+        Tap paint, swirl to match
+      </div>
+    </div>
+  {:else if isEmpty && !isReplayingOptimal}
+    <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+      <span
+        class="font-display text-sm font-bold opacity-45"
+        style="color: var(--island-ink);"
+      >
+        Tap a dollop below
+      </span>
+    </div>
+  {/if}
+
+  <!-- Subtle Inline Mix-Readiness Indicator -->
+  {#if showReadiness}
+    <div
+      class="pointer-events-none absolute bottom-2.5 left-3 flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold backdrop-blur-[2px] transition-opacity duration-200"
+      style="background-color: rgba(24, 26, 30, 0.42); color: #FAF8F5;"
+    >
+      <span
+        class="inline-block h-2 w-2 rounded-full transition-colors duration-200"
+        style:background-color={isReady ? '#4ADE80' : '#FBBF24'}
+      ></span>
+      <span>{isReady ? 'Blended' : 'Swirl to blend'}</span>
+    </div>
+  {/if}
+
+  <!-- Replaying Optimal Mix Banner -->
+  {#if isReplayingOptimal}
+    <div
+      class="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border-2 px-3.5 py-1 font-display text-xs font-extrabold"
+      style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
+    >
+      Studio Optimal Replay…
+    </div>
+  {/if}
+
+  <!-- Toss Half Floating Feedback -->
+  {#if showTossBadge}
+    <div
+      class="animate-float-up pointer-events-none absolute left-1/2 top-1/2 z-20 rounded-full border-2 px-3 py-1 font-display text-sm font-black"
+      style="background-color: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-border);"
+    >
+      −50% Tossed
+    </div>
+  {/if}
+
+  <!-- Sleek Animated Stainless-and-Wood SVG Palette Knife Overlay -->
+  {#if knifeVisible && !isReplayingOptimal}
+    <div
+      class="pointer-events-none absolute z-10 will-change-transform {knifeParked
+        ? 'transition-[left,top,opacity,transform] duration-300 ease-out'
+        : 'transition-opacity duration-150'}"
+      data-knife-parked={knifeParked ? 'true' : 'false'}
+      style="left: {(knifeX * 100).toFixed(2)}%; top: {(knifeY * 100).toFixed(2)}%; opacity: {knifeDragging ? 0.96 : knifeParked ? 0.16 : 0.62}; transform: {knifeTransform()};"
+    >
+      <svg
+        width="108"
+        height="108"
+        viewBox="0 0 120 120"
+        fill="none"
+        class="drop-shadow-[0_6px_8px_rgba(0,0,0,0.26)]"
+      >
+        <defs>
+          <linearGradient id="splotch-steel" x1="12" y1="12" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#F1F3F6" />
+            <stop offset="45%" stop-color="#C8CED6" />
+            <stop offset="100%" stop-color="#8C939E" />
+          </linearGradient>
+          <linearGradient id="splotch-wood" x1="62" y1="62" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#D9AF7E" />
+            <stop offset="55%" stop-color="#BC8B58" />
+            <stop offset="100%" stop-color="#96683C" />
+          </linearGradient>
+        </defs>
+
+        <!-- Stainless steel trowel blade -->
+        <path
+          d="M15 15 C22 10, 35 15, 45 25 L55 37 C58 41, 56 47, 52 50 L49 52 C45 56, 39 58, 35 55 L23 45 C13 35, 9 22, 15 15 Z"
+          fill="url(#splotch-steel)"
+          stroke="#3A3530"
+          stroke-width="2.2"
+          stroke-linejoin="round"
+        />
+
+        <!-- Dynamic Paint Smear on Blade Tip (tinted from slab.getKnifeTipColor()) -->
+        {#if !isEmpty}
+          <path
+            d="M15 15 C22 11, 32 15, 40 23 C36 31, 29 37, 22 41 C13 33, 10 21, 15 15 Z"
+            fill={knifeTipCss}
+            opacity="0.94"
+          />
+          <!-- Neutral white wet paint specular ridge -->
+          <path
+            d="M18 19 C22 17, 28 19, 32 23"
+            stroke="#FFFFFF"
+            stroke-opacity="0.5"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+        {/if}
+
+        <!-- Bent metal shank / ferrule -->
+        <path
+          d="M50 50 L64 64"
+          stroke="#7A818C"
+          stroke-width="6"
+          stroke-linecap="round"
+        />
+        <path
+          d="M50 50 L64 64"
+          stroke="#3A3530"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+        <rect
+          x="59"
+          y="59"
+          width="11"
+          height="11"
+          rx="2.5"
+          transform="rotate(45 64.5 64.5)"
+          fill="#B9C0CA"
+          stroke="#3A3530"
+          stroke-width="2"
+        />
+
+        <!-- Warm turned wooden handle -->
+        <path
+          d="M68 62 C73 59, 80 62, 88 70 L108 90 C115 97, 115 106, 109 111 C104 116, 95 115, 88 108 L68 88 C61 80, 59 73, 62 68 Z"
+          fill="url(#splotch-wood)"
+          stroke="#3A3530"
+          stroke-width="2.2"
+          stroke-linejoin="round"
+        />
+        <!-- Wood highlight & hanging eyelet -->
+        <path
+          d="M74 71 L98 95"
+          stroke="#FFFFFF"
+          stroke-opacity="0.28"
+          stroke-width="2.4"
+          stroke-linecap="round"
+        />
+        <circle
+          cx="102"
+          cy="102"
+          r="3.2"
+          fill="#3A3530"
+          opacity="0.72"
+        />
+      </svg>
+    </div>
+  {/if}
+</div>

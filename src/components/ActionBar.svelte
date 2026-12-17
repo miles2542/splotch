@@ -1,0 +1,148 @@
+<script lang="ts">
+  interface Props {
+    canUndo: boolean;
+    canTossHalf: boolean;
+    canDone: boolean;
+    busy: boolean;
+    onUndo: () => void;
+    onClear: () => void;
+    onTossHalf: () => void;
+    onDone: () => void;
+  }
+
+  let {
+    canUndo,
+    canTossHalf,
+    canDone,
+    busy,
+    onUndo,
+    onClear,
+    onTossHalf,
+    onDone,
+  }: Props = $props();
+
+  const HOLD_CLEAR_MS = 600;
+  let holdProgress = $state(0);
+  let holdingUndo = $state(false);
+  let holdRaf: number | null = null;
+  let holdStartMs = 0;
+  let didTriggerClear = false;
+
+  function stopHoldTimer() {
+    if (holdRaf !== null) {
+      cancelAnimationFrame(holdRaf);
+      holdRaf = null;
+    }
+    holdingUndo = false;
+    holdProgress = 0;
+  }
+
+  function startUndoPress() {
+    if (!canUndo || busy) return;
+    didTriggerClear = false;
+    holdingUndo = true;
+    holdStartMs = performance.now();
+
+    const step = (now: number) => {
+      if (!holdingUndo) return;
+      const elapsed = now - holdStartMs;
+      holdProgress = Math.min(1, elapsed / HOLD_CLEAR_MS);
+      if (elapsed >= HOLD_CLEAR_MS) {
+        didTriggerClear = true;
+        stopHoldTimer();
+        onClear();
+        return;
+      }
+      holdRaf = requestAnimationFrame(step);
+    };
+    holdRaf = requestAnimationFrame(step);
+  }
+
+  function endUndoPress() {
+    const wasHolding = holdingUndo;
+    stopHoldTimer();
+    if (wasHolding && !didTriggerClear && canUndo && !busy) {
+      onUndo();
+    }
+    didTriggerClear = false;
+  }
+
+  function handleUndoKeyDown(ev: KeyboardEvent) {
+    if (!canUndo || busy || ev.repeat) return;
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      onUndo();
+    }
+  }
+</script>
+
+<footer
+  class="flex items-center gap-2.5 px-3.5 pt-1.5"
+  style="padding-bottom: max(12px, env(safe-area-inset-bottom));"
+>
+  <!-- Undo (tap) / Clear Slab (press-and-hold 600ms) -->
+  <button
+    type="button"
+    class="tactile-btn h-12 flex-[0.95] overflow-hidden rounded-full px-3 text-[15px]"
+    disabled={!canUndo || busy}
+    title="Tap to Undo · Hold to Clear"
+    onpointerdown={startUndoPress}
+    onpointerup={endUndoPress}
+    onpointerleave={stopHoldTimer}
+    onpointercancel={stopHoldTimer}
+    onkeydown={handleUndoKeyDown}
+    oncontextmenu={(e) => e.preventDefault()}
+  >
+    {#if holdProgress > 0.05}
+      <span
+        class="pointer-events-none absolute inset-y-0 left-0 bg-rose-500/25 transition-none"
+        style="width: {Math.round(holdProgress * 100)}%;"
+      ></span>
+    {/if}
+    <svg
+      class="relative z-10 h-[17px] w-[17px] shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2.3"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </svg>
+    <span class="relative z-10">{holdProgress > 0.25 ? 'Clear…' : 'Undo'}</span>
+  </button>
+
+  <!-- ½ Toss Half -->
+  <button
+    type="button"
+    class="tactile-btn h-12 flex-[1.2] rounded-full px-3 text-[15px]"
+    disabled={!canTossHalf || busy}
+    onclick={onTossHalf}
+  >
+    <span class="font-meta text-[15px] font-bold">½</span>
+    <span>Toss Half</span>
+  </button>
+
+  <!-- Primary Done CTA -->
+  <button
+    type="button"
+    class="tactile-btn tactile-btn-primary h-12 flex-[1.1] rounded-full px-3.5 text-[15.5px]"
+    disabled={!canDone || busy}
+    onclick={onDone}
+  >
+    <svg
+      class="h-[18px] w-[18px] shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+    <span>Done</span>
+  </button>
+</footer>

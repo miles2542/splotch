@@ -1,1 +1,286 @@
 @import "tailwindcss";
+
+:root {
+  --font-display: 'Nunito', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, sans-serif;
+  --font-meta: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  /* Light mode — warm studio porcelain */
+  --studio-bg: #F4F2EE;
+  --studio-surface: #FAF8F5;
+  --studio-surface-muted: #EBE7E0;
+  --studio-ink: #3A3530;
+  --studio-ink-muted: #6E675F;
+  --studio-border: #3A3530;
+  --studio-ledge: #3A3530;
+  --studio-hairline: rgba(58, 53, 48, 0.14);
+
+  /* Shared Neutral Color-Critical Island (light) */
+  --island-mat: #EFECE6;
+  --island-slab: #EFECE6;
+  --island-ink: #2A2724;
+  --island-ink-muted: #66615A;
+  --island-hairline: rgba(58, 53, 48, 0.14);
+
+  /* Primary CTA */
+  --cta-bg: #262320;
+  --cta-fg: #FAF8F5;
+  --cta-border: #262320;
+  --cta-ledge: #0E0D0C;
+
+  /* Secondary pill */
+  --btn-bg: #FAF8F5;
+  --btn-fg: #3A3530;
+  --btn-ledge: #3A3530;
+
+  /* Tray ledge */
+  --tray-bg: transparent;
+}
+
+[data-theme='dark'] {
+  /* Dark mode — cozy low-glare charcoal (never #000000) */
+  --studio-bg: #181A1E;
+  --studio-surface: #23262D;
+  --studio-surface-muted: #2B2F38;
+  --studio-ink: #F2F0EC;
+  --studio-ink-muted: #A4A9B4;
+  --studio-border: #4A4F5B;
+  --studio-ledge: #0E1014;
+  --studio-hairline: rgba(255, 255, 255, 0.1);
+
+  /* Shared Neutral Color-Critical Island — Munsell N5 Mid-Gray default */
+  --island-mat: #777777;
+  --island-slab: #777777;
+  --island-ink: #F7F7F7;
+  --island-ink-muted: rgba(255, 255, 255, 0.8);
+  --island-hairline: rgba(255, 255, 255, 0.18);
+
+  /* Primary CTA in dark mode */
+  --cta-bg: #F4F2EE;
+  --cta-fg: #181A1E;
+  --cta-border: #4A4F5B;
+  --cta-ledge: #0D0F13;
+
+  /* Secondary pill */
+  --btn-bg: #24272E;
+  --btn-fg: #F2F0EC;
+  --btn-ledge: #0E1014;
+
+  /* Tray ledge */
+  --tray-bg: #20232A;
+}
+
+[data-theme='dark'][data-dark-mat='dim_slate'] {
+  --island-mat: #535353;
+  --island-slab: #535353;
+  --island-ink: #F5F5F5;
+  --island-ink-muted: rgba(255, 255, 255, 0.78);
+  --island-hairline: rgba(255, 255, 255, 0.16);
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  height: 100dvh;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--studio-bg);
+  color: var(--studio-ink);
+  font-family: var(--font-meta);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-meta {
+  font-family: var(--font-meta);
+}
+
+/* Tactile Indie-Craft Button — warm 2px ink border + 3px bottom press-ledge */
+.tactile-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+  font-family: var(--font-display);
+  font-weight: 800;
+  background-color: var(--btn-bg);
+  color: var(--btn-fg);
+  border: 2px solid var(--studio-border);
+  box-shadow: 0 3px 0 var(--btn-ledge);
+  transition:
+    transform 110ms cubic-bezier(0.22, 1.35, 0.36, 1),
+    box-shadow 110ms cubic-bezier(0.22, 1.35, 0.36, 1),
+    opacity 150ms ease,
+    background-color 150ms ease;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.tactile-btn:active:not(:disabled),
+.tactile-btn.is-pressed:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--btn-ledge);
+}
+
+.tactile-btn:focus-visible {
+  outline: 2.5px solid var(--studio-ink);
+  outline-offset: 2px;
+}
+
+.tactile-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: 0 2px 0 var(--btn-ledge);
+}
+
+.tactile-btn-primary {
+  background-color: var(--cta-bg);
+  color: var(--cta-fg);
+  border-color: var(--cta-border);
+  box-shadow: 0 3px 0 var(--cta-ledge);
+}
+
+.tactile-btn-primary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--cta-ledge);
+}
+
+.tactile-card {
+  background-color: var(--studio-surface);
+  border: 2px solid var(--studio-border);
+  box-shadow: 0 4px 0 var(--studio-ledge);
+}
+
+/* Strictly neutral Color-Critical Island — zero colored glows or ambient tints */
+.color-island {
+  background-color: var(--island-mat);
+  border: 2px solid var(--studio-border);
+  box-shadow: 0 4px 0 var(--studio-ledge);
+}
+
+@keyframes dollop-squish {
+  0% {
+    transform: scale(1, 1);
+  }
+  30% {
+    transform: scale(1.16, 0.84) translateY(2px);
+  }
+  65% {
+    transform: scale(0.94, 1.07) translateY(-1px);
+  }
+  100% {
+    transform: scale(1, 1);
+  }
+}
+
+.animate-dollop-squish {
+  animation: dollop-squish 260ms cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+@keyframes float-up-fade {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.92);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -6px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -12px) scale(0.96);
+  }
+}
+
+.animate-float-up {
+  animation: float-up-fade 680ms ease-out forwards;
+}
+
+@keyframes sheet-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-slide-up 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes stamp-pop {
+  0% {
+    opacity: 0;
+    transform: scale(1.32) rotate(-5deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(0.96) rotate(-2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-2deg);
+  }
+}
+
+.animate-stamp-pop {
+  animation: stamp-pop 340ms cubic-bezier(0.22, 1.4, 0.36, 1) forwards;
+}
+
+@keyframes tray-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-5px);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(3px);
+  }
+}
+
+.animate-tray-shake {
+  animation: tray-shake 280ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes flying-drop-arc {
+  0% {
+    opacity: 0.98;
+    transform: translate3d(0, 0, 0) scale(1.05);
+  }
+  48% {
+    opacity: 1;
+    transform: translate3d(calc(var(--dx) * 0.5), calc(var(--dy) * 0.5 - 38px), 0) scale(1.18);
+  }
+  100% {
+    opacity: 0.18;
+    transform: translate3d(var(--dx), var(--dy), 0) scale(0.72);
+  }
+}
+
+.animate-flying-drop {
+  animation: flying-drop-arc 220ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}

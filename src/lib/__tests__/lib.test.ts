@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest';
+import { addDab, clearMix, createPigmentMix, tossHalf, undo } from '../../engine/color';
+import { getNearestColorName, STUDIO_COLOR_NAMES } from '../colorNames';
+import {
+  buildChallengeUrl,
+  computeClosenessArc,
+  computeDailyStreak,
+  computeRolling7DayStats,
+  createDefaultState,
+  getDailyNumber,
+  getDailyTarget,
+  getIslandSurfaceHex,
+  parseChallengeFromSearch,
+  recordRoundResult,
+} from '../gameState';
+import { buildSpoilerFreeShareText } from '../shareCard';
+
+describe('Splotch Studio UI Libs', () => {
+  it('provides 120+ curated studio color names and resolves nearest OKLab match', () => {
+    expect(STUDIO_COLOR_NAMES.length).toBeGreaterThanOrEqual(120);
+    expect(getNearestColorName('#B36B7E').name).toBe('Dusty Berry');
+    expect(getNearestColorName('#B46C7F').name).toBe('Dusty Berry');
+  });
+
+  it('generates deterministic Daily target and Daily # from YYYY-MM-DD', () => {
+    expect(getDailyNumber('2026-12-17')).toBe(14);
+    const a = getDailyTarget('2026-12-17');
+    const b = getDailyTarget('2026-12-17');
+    const nextDay = getDailyTarget('2026-12-18');
+    expect(a.hex).toBe(b.hex);
+    expect(a.colorName).toBe(b.colorName);
+    expect(a.dailyNumber).toBe(14);
+    expect(nextDay.dailyNumber).toBe(15);
+    expect(nextDay.hex).not.toBe(a.hex);
+  });
+
+  it('round-trips stateless Friend Challenge URLs safely', () => {
+    const url = buildChallengeUrl('https://splotch.example/play', {
+      hex: '#B36B7E',
+      by: 'Miles',
+      score: 94.6,
+      dabs: 6,
+    });
+    const parsed = parseChallengeFromSearch(new URL(url).search);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.mode).toBe('challenge');
+    expect(parsed?.hex).toBe('#B36B7E');
+    expect(parsed?.challenge?.challengerName).toBe('Miles');
+    expect(parsed?.challenge?.challengerScore).toBe(94.6);
+    expect(parsed?.challenge?.challengerDabs).toBe(6);
+  });
+
+  it('tracks Daily streaks, 7-day rolling stats, and >=90% Swatchbook unlocks', () => {
+    let state = createDefaultState();
+    const d1 = getDailyTarget('2026-12-16');
+    const d2 = getDailyTarget('2026-12-17');
+
+    const r1 = recordRoundResult(state, {
+      target: d1,
+      mixHex: d1.hex,
+      score: 88.2,
+      deltaE: 3.1,
+      dabsUsed: 7,
+      now: new Date('2026-12-16T10:00:00Z'),
+    });
+    expect(r1.newlyUnlockedSwatch).toBe(false);
+    state = r1.state;
+
+    const r2 = recordRoundResult(state, {
+      target: d2,
+      mixHex: d2.hex,
+      score: 95.4,
+      deltaE: 1.5,
+      dabsUsed: 5,
+      now: new Date('2026-12-17T10:00:00Z'),
+    });
+    expect(r2.newlyUnlockedSwatch).toBe(true);
+    state = r2.state;
+
+    expect(computeDailyStreak(state.dailyCompleted, '2026-12-17')).toBe(2);
+    const stats = computeRolling7DayStats(state.history, new Date('2026-12-17T12:00:00Z').getTime());
+    expect(stats.rounds7d).toBe(2);
+    expect(stats.avgMatch7d).toBe(91.8);
+    expect(stats.medianDeltaE7d).toBe(2.3);
+  });
+
+  it('builds spoiler-free share text with closeness arc and embedded URL', () => {
+    const target = getDailyTarget('2026-12-17');
+    const text = buildSpoilerFreeShareText({
+      target,
+      mixHex: target.hex,
+      score: 96.4,
+      deltaE: 1.3,
+      tier: 'Excellent',
+      dabsUsed: 6,
+      closenessArc: [42, 68, 84, 96.4],
+      shareUrl: 'https://splotch.app/?t=B36B7E',
+    });
+    expect(text).toContain('Splotch Daily #14');
+    expect(text).toContain('96.4% Match');
+    expect(text).toContain('🔴🟠🟡🟢');
+    expect(text).toContain('https://splotch.app/?t=B36B7E');
+    expect(text).not.toContain('Titanium White');
+    expect(text).not.toContain('Phthalo');
+  });
+
+  it('unifies light-mode island surface hex to #EFECE6 and keeps dark mats neutral', () => {
+    expect(getIslandSurfaceHex('light', 'munsell_n5')).toBe('#EFECE6');
+    expect(getIslandSurfaceHex('light', 'dim_slate')).toBe('#EFECE6');
+    expect(getIslandSurfaceHex('dark', 'munsell_n5')).toBe('#777777');
+    expect(getIslandSurfaceHex('dark', 'dim_slate')).toBe('#535353');
+  });
+
+  it('preserves exact closenessArc across Toss Half -> Undo and Clear -> Undo', () => {
+    const targetHex = '#B36B7E';
+    let mix = createPigmentMix('classic_10dab');
+    mix = addDab(mix, 'titanium_white', 1);
+    mix = addDab(mix, 'quin_magenta', 1);
+    mix = addDab(mix, 'burnt_umber', 1);
+
+    const beforeToss = computeClosenessArc(mix.history, targetHex);
+    expect(beforeToss).toHaveLength(3);
+
+    const afterToss = tossHalf(mix);
+    expect(computeClosenessArc(afterToss.history, targetHex)).toEqual(beforeToss);
+
+    const afterUndoToss = undo(afterToss);
+    expect(computeClosenessArc(afterUndoToss.history, targetHex)).toEqual(beforeToss);
+
+    const afterClear = clearMix(afterUndoToss);
+    expect(computeClosenessArc(afterClear.history, targetHex)).toEqual([]);
+
+    const afterUndoClear = undo(afterClear);
+    expect(computeClosenessArc(afterUndoClear.history, targetHex)).toEqual(beforeToss);
+  });
+});
