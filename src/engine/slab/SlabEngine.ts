@@ -1,12 +1,26 @@
 import { hexToSRGB } from '../color/mix';
 import { Canvas2DSlabRenderer } from './canvas2dRenderer';
+import {
+  clamp,
+  clampRgb,
+  DEFAULT_HANDLE_TO_BLADE_OFFSET,
+  perceptualRgbDistance,
+  resolveBladeTipFromHandle,
+} from './slabMath';
 import type {
+  BlendState,
+  ColorHomogeneityStats,
   DabPlacement,
+  HandleToBladeOffset,
+  KnifeStrokeParams,
   ReadonlyRgbTuple,
+  ResolvedBladePose,
   RgbTuple,
   SlabBackend,
+  SlabHandedness,
   SlabMountOptions,
   SlabRenderer,
+  SwirlReplayFrame,
 } from './types';
 import { WebGLSlabRenderer } from './webglRenderer';
 
@@ -15,10 +29,19 @@ export const DAB_BOUND_MIN = 0.14;
 export const DAB_BOUND_MAX = 0.86;
 
 const DEFAULT_SURFACE_HEX = '#EFECE6';
-const DEFAULT_BLADE_WIDTH = 0.115;
+const DEFAULT_BLADE_WIDTH = 0.125;
 const VOLUME_EPSILON = 1e-6;
 const TOSS_ANIM_MS = 240;
 const FINISH_ANIM_MS = 220;
+const HOMOGENEITY_THROTTLE_MS = 250;
+const MAX_PENDING_STROKES_PER_FRAME = 4;
+
+// True color-homogeneity blend thresholds
+const CONTRAST_DAB_THRESHOLD = 0.035;
+const MIN_DAB_SWEEP_FOR_BLENDED = 0.72;
+const MAX_RMS_SPREAD_FOR_BLENDED = 0.065;
+const MAX_P98_SPREAD_FOR_BLENDED = 0.16;
+const MIN_PROGRESS_FOR_BLENDED = 0.82;
 
 interface ActiveDab {
   x: number;
@@ -26,27 +49,32 @@ interface ActiveDab {
   radius: number;
   volume: number;
   rgb: RgbTuple;
+  initialRgb: RgbTuple;
   seed: number;
+  /** 0 = untouched fresh dab, 1 = thoroughly swept & folded by the knife. */
+  mixedAmount: number;
+  /** True when dropped with a perceptually distinct color vs existing slab paint. */
+  isContrasting: boolean;
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+interface SwirlAnimState {
+  kind: 'swirl';
+  startMs: number;
+  durationMs: number;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  lastX: number;
+  lastY: number;
+  onFrame?: (frame: SwirlReplayFrame) => void;
+  resolve: () => void;
 }
 
-function clampRgb(rgb: ReadonlyRgbTuple): RgbTuple {
-  return [
-    clamp(Math.round(rgb[0]), 0, 255),
-    clamp(Math.round(rgb[1]), 0, 255),
-    clamp(Math.round(rgb[2]), 0, 255),
-  ];
-}
-
-function rgbDistanceNorm(a: ReadonlyRgbTuple, b: ReadonlyRgbTuple): number {
-  const dr = (a[0] - b[0]) / 255;
-  const dg = (a[1] - b[1]) / 255;
-  const db = (a[2] - b[2]) / 255;
-  return Math.sqrt(dr * dr + dg * dg + db * db) / Math.sqrt(3);
-}
+type ActiveAnim =
+  | { kind: 'toss'; startMs: number; durationMs: number }
+  | { kind: 'finish'; startMs: number; durationMs: number }
+  | SwirlAnimState;
 
 function lerpRgb(a: ReadonlyRgbTuple, b: ReadonlyRgbTuple, t: number): RgbTuple {
   const k = clamp(t, 0, 1);
@@ -75,8 +103,9 @@ function distPointToSegment(
 
 /**
  * Controller for the Splotch impasto paint-mixing slab.
- * Manages WebGL2 / Canvas2D / headless lifecycle, dab placement, palette-knife
- * stirring progress, Kubelka-Munk target color convergence, and Toss Half volume invariants.
+ * Manages WebGL2 / Canvas2D / headless lifecycle, rAF-coalesced knife strokes,
+ * true color-homogeneity blend detection, handle-to-blade grip offset,
+ * programmatic swirl replay, and Kubelka-Munk target color convergence.
  */
 export class SlabEngine {
   private canvas: HTMLCanvasElement | null = null;
@@ -87,21 +116,28 @@ export class SlabEngine {
   private surfaceRgb: RgbTuple = hexToSRGB(DEFAULT_SURFACE_HEX);
   private targetRgb: RgbTuple | null = null;
   private knifeTipRgb: RgbTuple = [0, 0, 0];
+  private handedness: SlabHandedness = 'right';
 
   private dabs: ActiveDab[] = [];
   private totalVolume = 0;
-  private mixProgress = 0;
   private dabSequence = 0;
+
+  private blendProgress = 0;
+  private blended = false;
+  private hasUntouchedDab = false;
+  private lastRmsSpread = 0;
+  private lastP98Spread = 0;
+  private lastGpuHomogeneity: ColorHomogeneityStats | null = null;
+  private lastHomogeneityCheckMs = 0;
+  private homogeneityDirty = false;
 
   private cssWidth = 320;
   private cssHeight = 320;
   private dpr = 1;
 
   private rafId: number | null = null;
-  private activeAnim:
-    | { kind: 'toss'; startMs: number; durationMs: number }
-    | { kind: 'finish'; startMs: number; durationMs: number }
-    | null = null;
+  private activeAnim: ActiveAnim | null = null;
+  private pendingStrokes: KnifeStrokeParams[] = [];
   private dirty = false;
 
   mount(canvas: HTMLCanvasElement, options: SlabMountOptions = {}): void {
@@ -110,6 +146,9 @@ export class SlabEngine {
 
     if (options.surfaceColor) {
       this.setSurfaceColor(options.surfaceColor);
+    }
+    if (options.handedness) {
+      this.handedness = options.handedness;
     }
 
     const rawDpr =
@@ -159,7 +198,6 @@ export class SlabEngine {
     try {
       return new Canvas2DSlabRenderer(canvas, this.surfaceRgb);
     } catch {
-      // Headless / Node test environment without Canvas2D
       return null;
     }
   }
@@ -181,6 +219,23 @@ export class SlabEngine {
 
   getDpr(): number {
     return this.dpr;
+  }
+
+  setHandedness(handedness: SlabHandedness): void {
+    this.handedness = handedness;
+  }
+
+  getHandedness(): SlabHandedness {
+    return this.handedness;
+  }
+
+  resolveBladeTip(
+    pointerX: number,
+    pointerY: number,
+    handedness: SlabHandedness = this.handedness,
+    offset: HandleToBladeOffset = DEFAULT_HANDLE_TO_BLADE_OFFSET,
+  ): ResolvedBladePose {
+    return resolveBladeTipFromHandle(pointerX, pointerY, handedness, offset);
   }
 
   setSurfaceColor(hex: string): void {
@@ -211,13 +266,14 @@ export class SlabEngine {
     normalizedY?: number,
   ): DabPlacement {
     this.finalizePendingAnimations();
+    this.flushPendingStrokes();
 
     const safeRgb = clampRgb(rgb);
     const seq = this.dabSequence++;
 
     // Deterministic golden-angle cluster around slab center when coords are omitted
     const goldenAngle = seq * 2.399963229728653;
-    const clusterR = seq === 0 ? 0.0 : Math.min(0.22, 0.075 + Math.sqrt(seq) * 0.048);
+    const clusterR = seq === 0 ? 0.0 : Math.min(0.20, 0.07 + Math.sqrt(seq) * 0.044);
     const defaultX = 0.5 + Math.cos(goldenAngle) * clusterR;
     const defaultY = 0.5 + Math.sin(goldenAngle) * clusterR;
 
@@ -225,7 +281,7 @@ export class SlabEngine {
     const y = clamp(normalizedY ?? defaultY, DAB_BOUND_MIN, DAB_BOUND_MAX);
     const radius = 0.115;
     const dabVolume = 1.0;
-    const seed = ((seq * 0.61803398875) % 1 + 1) % 1;
+    const seed = (((seq * 0.61803398875) % 1) + 1) % 1;
 
     const placement: DabPlacement = {
       x,
@@ -237,32 +293,34 @@ export class SlabEngine {
     };
 
     const prevVol = this.totalVolume;
-    const prevRefColor = this.targetRgb ?? (this.dabs.length > 0 ? this.dabs[this.dabs.length - 1].rgb : null);
+    const existingMean = this.computeWeightedAverageRgb();
+    const colorDelta = existingMean ? perceptualRgbDistance(safeRgb, existingMean) : 0;
+    const isFirst = prevVol <= VOLUME_EPSILON;
+    const isContrasting = !isFirst && colorDelta > CONTRAST_DAB_THRESHOLD;
 
     this.dabs.push({
       x,
       y,
       radius,
       volume: dabVolume,
-      rgb: safeRgb,
+      rgb: [...safeRgb],
+      initialRgb: [...safeRgb],
       seed,
+      mixedAmount: isContrasting ? 0 : 1,
+      isContrasting,
     });
     this.totalVolume += dabVolume;
 
-    if (prevVol <= VOLUME_EPSILON) {
-      // First pigment on an empty slab is already uniform by definition
-      this.mixProgress = 1;
+    if (isFirst) {
       this.knifeTipRgb = [...safeRgb];
     } else {
-      const colorDelta = prevRefColor ? rgbDistanceNorm(safeRgb, prevRefColor) : 1;
-      if (colorDelta > 0.015) {
-        // Adding a distinct pigment introduces unmixed mass proportional to volume share & color contrast
-        const addedFraction = dabVolume / this.totalVolume;
-        const unmixPenalty = clamp(addedFraction * (0.65 + colorDelta * 0.85), 0.2, 0.92);
-        this.mixProgress = clamp(this.mixProgress * (1 - unmixPenalty), 0, 0.85);
-      }
       this.knifeTipRgb = lerpRgb(this.knifeTipRgb, safeRgb, 0.55);
     }
+
+    // Invalidate stale GPU homogeneity snapshot immediately when a fresh dab lands
+    this.lastGpuHomogeneity = null;
+    this.homogeneityDirty = true;
+    this.recomputeBlendState();
 
     if (this.renderer) {
       this.renderer.dropDab(placement);
@@ -272,6 +330,42 @@ export class SlabEngine {
     return placement;
   }
 
+  /**
+   * Executes a knife stroke driven by a fingertip holding the wooden handle.
+   * Translates handle coordinates to the visible steel blade tip via handedness offset.
+   */
+  strokeFromHandle(
+    handleX0: number,
+    handleY0: number,
+    handleX1: number,
+    handleY1: number,
+    handedness: SlabHandedness = this.handedness,
+    speed?: number,
+    pressure = 1.0,
+  ): ResolvedBladePose {
+    const p0 = this.resolveBladeTip(handleX0, handleY0, handedness);
+    const p1 = this.resolveBladeTip(handleX1, handleY1, handedness);
+    const angle = Math.atan2(p1.bladeY - p0.bladeY, p1.bladeX - p0.bladeX);
+    this.strokeKnife(p0.bladeX, p0.bladeY, p1.bladeX, p1.bladeY, speed, angle, pressure);
+    return p1;
+  }
+
+  /**
+   * Programmatic stroke segment API (used by Watch Optimal Mix replay or automated tests).
+   */
+  strokeSegment(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    pressure = 1.0,
+  ): void {
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const speed = clamp(dist * 7.5, 0.4, 2.2);
+    const angle = Math.atan2(y1 - y0, x1 - x0);
+    this.strokeKnife(x0, y0, x1, y1, speed, angle, pressure);
+  }
+
   strokeKnife(
     x0: number,
     y0: number,
@@ -279,8 +373,11 @@ export class SlabEngine {
     y1: number,
     speed?: number,
     angle?: number,
+    pressure = 1.0,
   ): void {
-    this.finalizePendingAnimations();
+    if (this.activeAnim && this.activeAnim.kind !== 'swirl') {
+      this.finalizePendingAnimations();
+    }
 
     const cx0 = clamp(x0, 0, 1);
     const cy0 = clamp(y0, 0, 1);
@@ -292,64 +389,188 @@ export class SlabEngine {
     const dist = Math.hypot(dx, dy);
     if (dist < 1e-4) return;
 
+    const safePressure = clamp(pressure, 0.4, 1.6);
     const resolvedAngle = angle ?? Math.atan2(dy, dx);
     const resolvedSpeed = Math.max(0.05, speed ?? dist * 6);
+    const bladeWidth = DEFAULT_BLADE_WIDTH * (0.85 + 0.15 * safePressure);
 
-    // Measure contact with active paint dabs to compute physical stir work & knife-tip color
+    // Track per-dab physical sweep & fold so untouched contrasting dabs cannot falsely report Blended
     let contactWeight = 0;
     let accumR = 0;
     let accumG = 0;
     let accumB = 0;
-    const contactRadius = DEFAULT_BLADE_WIDTH * 1.35;
+    const contactRadius = bladeWidth * 0.95;
+    const speedCurve = clamp(0.6 + resolvedSpeed * 0.38, 0.6, 1.55);
 
     for (const dab of this.dabs) {
       const d = distPointToSegment(dab.x, dab.y, cx0, cy0, cx1, cy1);
       const reach = dab.radius + contactRadius;
       if (d < reach) {
-        const w = (1 - d / reach) * dab.volume;
+        const proximity = 1 - d / reach;
+        const w = proximity * dab.volume;
         contactWeight += w;
         accumR += dab.rgb[0] * w;
         accumG += dab.rgb[1] * w;
         accumB += dab.rgb[2] * w;
 
-        // Gently advect logical dab center along knife motion so repeated strokes keep contact coherent
-        const pull = 0.08 * (1 - d / reach);
+        // Advance this specific dab's physical fold/mix amount proportional to blade overlap & travel
+        const dabGain = dist * 0.92 * speedCurve * (0.35 + 0.65 * proximity) * safePressure;
+        dab.mixedAmount = clamp(dab.mixedAmount + dabGain, 0, 1);
+
+        // Converge the dab's logical pigment toward the analytical Kubelka-Munk target as it folds in
+        const convergeColor = this.targetRgb ?? this.computeWeightedAverageRgb();
+        if (convergeColor) {
+          dab.rgb = lerpRgb(dab.rgb, convergeColor, clamp(dabGain * 0.72, 0, 0.85));
+        }
+
+        // Gently advect logical dab center along knife motion so repeated strokes stay coherent
+        const pull = 0.085 * proximity;
         dab.x = clamp(dab.x + dx * pull, DAB_BOUND_MIN, DAB_BOUND_MAX);
         dab.y = clamp(dab.y + dy * pull, DAB_BOUND_MIN, DAB_BOUND_MAX);
       }
     }
 
     if (this.totalVolume > VOLUME_EPSILON && contactWeight > 0) {
-      const speedCurve = clamp(0.5 + resolvedSpeed * 0.45, 0.5, 1.6);
-      const stirGain = dist * 0.58 * speedCurve * clamp(0.45 + contactWeight * 0.35, 0.45, 1.35);
-      this.mixProgress = clamp(this.mixProgress + stirGain, 0, 1);
+      this.homogeneityDirty = true;
+      this.recomputeBlendState();
 
       const sampledLocal: RgbTuple = [
         accumR / contactWeight,
         accumG / contactWeight,
         accumB / contactWeight,
       ];
-      const blended = this.targetRgb
-        ? lerpRgb(sampledLocal, this.targetRgb, this.mixProgress)
+      const blendedTip = this.targetRgb
+        ? lerpRgb(sampledLocal, this.targetRgb, this.blendProgress)
         : clampRgb(sampledLocal);
-      this.knifeTipRgb = lerpRgb(this.knifeTipRgb, blended, 0.55);
+      this.knifeTipRgb = lerpRgb(this.knifeTipRgb, blendedTip, 0.55);
     }
 
     if (this.renderer) {
-      const pullStrength = clamp(0.18 + resolvedSpeed * 0.12, 0.18, 0.55);
-      this.renderer.strokeKnife({
+      const pullStrength = clamp((0.18 + resolvedSpeed * 0.11) * safePressure, 0.18, 0.56);
+      const strokeParams: KnifeStrokeParams = {
         x0: cx0,
         y0: cy0,
         x1: cx1,
         y1: cy1,
         speed: resolvedSpeed,
         angle: resolvedAngle,
-        bladeWidth: DEFAULT_BLADE_WIDTH,
+        bladeWidth,
         targetRgb: this.targetRgb,
         pullStrength,
-        mixProgress: this.mixProgress,
-      });
-      this.requestFrame();
+        mixProgress: this.blendProgress,
+        pressure: safePressure,
+      };
+
+      if (typeof requestAnimationFrame === 'function') {
+        this.enqueueStroke(strokeParams);
+        this.requestFrame();
+      } else {
+        this.renderer.strokeKnife(strokeParams);
+        this.renderer.render();
+      }
+    }
+  }
+
+  /**
+   * Called on pointerup to flush any queued strokes and run an immediate
+   * low-res homogeneity check (never blocking pointermove).
+   */
+  endStroke(): BlendState {
+    this.flushPendingStrokes();
+    if (this.homogeneityDirty && this.renderer?.sampleColorHomogeneity) {
+      this.runHomogeneitySample(this.nowMs());
+    }
+    this.recomputeBlendState();
+    return this.getBlendState();
+  }
+
+  /**
+   * Programmatically animates the palette knife along smooth curved figure-8 arcs
+   * across the active dab cluster, visibly marbling and blending into the target color.
+   */
+  animateSwirlMix(
+    durationMs = 950,
+    onFrame?: (frame: SwirlReplayFrame) => void,
+  ): Promise<void> {
+    this.cancelSwirlMix();
+    if (this.totalVolume <= VOLUME_EPSILON) {
+      return Promise.resolve();
+    }
+
+    this.finalizePendingAnimations();
+
+    // Compute centroid and span covering all active dabs
+    let sumX = 0;
+    let sumY = 0;
+    let minX = 1;
+    let maxX = 0;
+    let minY = 1;
+    let maxY = 0;
+    for (const dab of this.dabs) {
+      sumX += dab.x;
+      sumY += dab.y;
+      if (dab.x < minX) minX = dab.x;
+      if (dab.x > maxX) maxX = dab.x;
+      if (dab.y < minY) minY = dab.y;
+      if (dab.y > maxY) maxY = dab.y;
+    }
+    const count = Math.max(1, this.dabs.length);
+    const cx = clamp(sumX / count, 0.25, 0.75);
+    const cy = clamp(sumY / count, 0.25, 0.75);
+    const rx = clamp(Math.max(0.14, (maxX - minX) * 0.65 + 0.08), 0.14, 0.30);
+    const ry = clamp(Math.max(0.12, (maxY - minY) * 0.65 + 0.07), 0.12, 0.28);
+
+    const startPt = this.evalSwirlPoint(0, cx, cy, rx, ry);
+
+    // Deterministic synchronous execution in headless/Node environments
+    if (typeof requestAnimationFrame !== 'function') {
+      const steps = 28;
+      let prevX = startPt.x;
+      let prevY = startPt.y;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const pt = this.evalSwirlPoint(t, cx, cy, rx, ry);
+        const angle = Math.atan2(pt.y - prevY, pt.x - prevX);
+        this.strokeSegment(prevX, prevY, pt.x, pt.y, 1.15);
+        onFrame?.({
+          progress: t,
+          bladeX: pt.x,
+          bladeY: pt.y,
+          angle,
+          blendProgress: this.blendProgress,
+          isBlended: this.blended,
+          knifeTipRgb: this.getKnifeTipColor(),
+        });
+        prevX = pt.x;
+        prevY = pt.y;
+      }
+      this.smoothFinishBlend();
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve) => {
+      this.activeAnim = {
+        kind: 'swirl',
+        startMs: this.nowMs(),
+        durationMs: Math.max(180, durationMs),
+        cx,
+        cy,
+        rx,
+        ry,
+        lastX: startPt.x,
+        lastY: startPt.y,
+        onFrame,
+        resolve,
+      };
+      this.scheduleLoop();
+    });
+  }
+
+  cancelSwirlMix(): void {
+    if (this.activeAnim?.kind === 'swirl') {
+      const resolve = this.activeAnim.resolve;
+      this.activeAnim = null;
+      resolve();
     }
   }
 
@@ -357,15 +578,14 @@ export class SlabEngine {
     if (this.totalVolume <= VOLUME_EPSILON) return;
 
     this.finalizePendingAnimations();
+    this.flushPendingStrokes();
 
-    // Halve total volume cleanly (matching PigmentMix.tossHalf() invariant)
     this.totalVolume *= 0.5;
     if (this.totalVolume <= VOLUME_EPSILON) {
       this.clear();
       return;
     }
 
-    // Halve each dab's volume and pull surviving dabs into the kept left half
     for (const dab of this.dabs) {
       dab.volume *= 0.5;
       if (dab.x > 0.48) {
@@ -373,9 +593,12 @@ export class SlabEngine {
       }
     }
 
+    this.homogeneityDirty = true;
+
     if (!this.renderer || typeof requestAnimationFrame !== 'function') {
       this.renderer?.applyTossHalf(1, true);
       this.renderer?.render();
+      this.recomputeBlendState();
       return;
     }
 
@@ -391,15 +614,25 @@ export class SlabEngine {
     if (this.totalVolume <= VOLUME_EPSILON) return;
 
     this.finalizePendingAnimations();
-    this.mixProgress = 1;
+    this.flushPendingStrokes();
 
     const finalRgb = this.targetRgb ?? this.computeWeightedAverageRgb();
     if (finalRgb) {
       this.knifeTipRgb = [...finalRgb];
       for (const dab of this.dabs) {
         dab.rgb = [...finalRgb];
+        dab.mixedAmount = 1;
+        dab.isContrasting = false;
       }
     }
+
+    this.lastGpuHomogeneity = null;
+    this.homogeneityDirty = false;
+    this.blendProgress = 1;
+    this.blended = true;
+    this.hasUntouchedDab = false;
+    this.lastRmsSpread = 0;
+    this.lastP98Spread = 0;
 
     if (!this.renderer || !finalRgb || typeof requestAnimationFrame !== 'function') {
       if (this.renderer && finalRgb) {
@@ -418,14 +651,22 @@ export class SlabEngine {
   }
 
   clear(): void {
+    this.cancelSwirlMix();
     this.cancelLoop();
     this.activeAnim = null;
+    this.pendingStrokes.length = 0;
     this.dabs = [];
     this.totalVolume = 0;
-    this.mixProgress = 0;
     this.dabSequence = 0;
     this.targetRgb = null;
     this.knifeTipRgb = [0, 0, 0];
+    this.blendProgress = 0;
+    this.blended = false;
+    this.hasUntouchedDab = false;
+    this.lastRmsSpread = 0;
+    this.lastP98Spread = 0;
+    this.lastGpuHomogeneity = null;
+    this.homogeneityDirty = false;
 
     if (this.renderer) {
       this.renderer.clear();
@@ -433,8 +674,27 @@ export class SlabEngine {
     }
   }
 
+  getBlendProgress(): number {
+    return this.blendProgress;
+  }
+
+  /** Backwards-compatible alias for getBlendProgress(). */
   getMixProgress(): number {
-    return this.mixProgress;
+    return this.blendProgress;
+  }
+
+  isBlended(): boolean {
+    return this.blended;
+  }
+
+  getBlendState(): BlendState {
+    return {
+      blendProgress: this.blendProgress,
+      isBlended: this.blended,
+      hasUntouchedDab: this.hasUntouchedDab,
+      rmsSpread: this.lastRmsSpread,
+      p98Spread: this.lastP98Spread,
+    };
   }
 
   getKnifeTipColor(): RgbTuple {
@@ -454,8 +714,10 @@ export class SlabEngine {
   }
 
   destroy(): void {
+    this.cancelSwirlMix();
     this.cancelLoop();
     this.activeAnim = null;
+    this.pendingStrokes.length = 0;
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -469,6 +731,135 @@ export class SlabEngine {
 
     this.canvas = null;
     this.dirty = false;
+  }
+
+  private evalSwirlPoint(
+    t: number,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+  ): { x: number; y: number } {
+    // Sweeping figure-8 Lissajous curve with gentle inward spiral finish
+    const theta = t * Math.PI * 2 * 2.25;
+    const envelope = 1 - 0.32 * t * t;
+    const x = clamp(cx + Math.sin(theta) * rx * envelope, 0.08, 0.92);
+    const y = clamp(cy + Math.sin(theta * 2) * ry * 0.85 * envelope, 0.08, 0.92);
+    return { x, y };
+  }
+
+  private enqueueStroke(params: KnifeStrokeParams): void {
+    if (this.pendingStrokes.length >= MAX_PENDING_STROKES_PER_FRAME) {
+      // Coalesce the tail segment to cap GPU passes per vsync on 120-240Hz touch digitizers
+      const prev = this.pendingStrokes[this.pendingStrokes.length - 1];
+      this.pendingStrokes[this.pendingStrokes.length - 1] = {
+        ...params,
+        x0: prev.x0,
+        y0: prev.y0,
+      };
+    } else {
+      this.pendingStrokes.push(params);
+    }
+  }
+
+  private flushPendingStrokes(): void {
+    if (!this.renderer || this.pendingStrokes.length === 0) return;
+    for (let i = 0; i < this.pendingStrokes.length; i++) {
+      this.renderer.strokeKnife(this.pendingStrokes[i]);
+    }
+    this.pendingStrokes.length = 0;
+    this.dirty = true;
+  }
+
+  private runHomogeneitySample(now: number): void {
+    if (!this.renderer?.sampleColorHomogeneity) return;
+    this.lastHomogeneityCheckMs = now;
+    this.homogeneityDirty = false;
+    const stats = this.renderer.sampleColorHomogeneity();
+    if (stats && stats.sampleCount >= 4) {
+      this.lastGpuHomogeneity = stats;
+    }
+  }
+
+  private recomputeBlendState(): void {
+    if (this.totalVolume <= VOLUME_EPSILON || this.dabs.length === 0) {
+      this.blendProgress = 0;
+      this.blended = false;
+      this.hasUntouchedDab = false;
+      this.lastRmsSpread = 0;
+      this.lastP98Spread = 0;
+      return;
+    }
+
+    const meanRgb = this.computeWeightedAverageRgb();
+    let hasContrasting = false;
+    let minSweep = 1;
+    let weightedSweep = 0;
+    let sqSpreadSum = 0;
+    let maxAnalyticalSpread = 0;
+    let volSum = 0;
+
+    for (const dab of this.dabs) {
+      volSum += dab.volume;
+      weightedSweep += dab.mixedAmount * dab.volume;
+      if (dab.isContrasting) {
+        hasContrasting = true;
+        if (dab.mixedAmount < minSweep) minSweep = dab.mixedAmount;
+      }
+      if (meanRgb) {
+        const rawDist = perceptualRgbDistance(dab.rgb, meanRgb);
+        // Unmixed dab carries full color disparity; swept dab relaxes toward slab mean
+        const effectiveDist = rawDist * (1 - dab.mixedAmount * 0.85);
+        sqSpreadSum += effectiveDist * effectiveDist * dab.volume;
+        if (effectiveDist > maxAnalyticalSpread) maxAnalyticalSpread = effectiveDist;
+      }
+    }
+
+    if (!hasContrasting) {
+      this.blendProgress = 1;
+      this.blended = true;
+      this.hasUntouchedDab = false;
+      this.lastRmsSpread = 0;
+      this.lastP98Spread = 0;
+      return;
+    }
+
+    const avgSweep = volSum > VOLUME_EPSILON ? weightedSweep / volSum : 0;
+    const analyticalRms = volSum > VOLUME_EPSILON ? Math.sqrt(sqSpreadSum / volSum) : 0;
+
+    // Combine throttled GPU texel variance (when available) with analytical dab spread
+    const gpu = this.lastGpuHomogeneity;
+    const rmsSpread = gpu ? Math.max(gpu.rmsSpread, analyticalRms * 0.5) : analyticalRms;
+    const p98Spread = gpu ? Math.max(gpu.p98Spread, maxAnalyticalSpread * 0.5) : maxAnalyticalSpread;
+
+    this.lastRmsSpread = rmsSpread;
+    this.lastP98Spread = p98Spread;
+    this.hasUntouchedDab = minSweep < MIN_DAB_SWEEP_FOR_BLENDED;
+
+    const rmsUniformity = 1 - clamp(rmsSpread / 0.22, 0, 1);
+    const p98Uniformity = 1 - clamp(p98Spread / 0.38, 0, 1);
+    const colorUniformity = rmsUniformity * 0.6 + p98Uniformity * 0.4;
+    const sweepFactor = minSweep * 0.55 + avgSweep * 0.45;
+
+    let progress = clamp(sweepFactor * 0.58 + colorUniformity * 0.42, 0, 1);
+
+    // Never allow progress to appear nearly done while a contrasting fresh dab sits untouched
+    if (this.hasUntouchedDab) {
+      progress = Math.min(progress, 0.58 * colorUniformity + 0.14 * minSweep);
+    }
+
+    const meetsHomogeneity =
+      !this.hasUntouchedDab &&
+      rmsSpread <= MAX_RMS_SPREAD_FOR_BLENDED &&
+      p98Spread <= MAX_P98_SPREAD_FOR_BLENDED &&
+      progress >= MIN_PROGRESS_FOR_BLENDED;
+
+    if (meetsHomogeneity && minSweep >= 0.95 && rmsSpread <= 0.03) {
+      progress = 1;
+    }
+
+    this.blendProgress = clamp(progress, 0, 1);
+    this.blended = meetsHomogeneity;
   }
 
   private computeWeightedAverageRgb(): RgbTuple | null {
@@ -488,17 +879,22 @@ export class SlabEngine {
   }
 
   private finalizePendingAnimations(): void {
-    if (!this.activeAnim || !this.renderer) {
-      this.activeAnim = null;
+    if (!this.activeAnim) return;
+    const anim = this.activeAnim;
+    this.activeAnim = null;
+
+    if (anim.kind === 'swirl') {
+      anim.resolve();
       return;
     }
-    if (this.activeAnim.kind === 'toss') {
+    if (!this.renderer) return;
+
+    if (anim.kind === 'toss') {
       this.renderer.applyTossHalf(1, true);
-    } else if (this.activeAnim.kind === 'finish') {
+    } else if (anim.kind === 'finish') {
       const rgb = this.targetRgb ?? this.computeWeightedAverageRgb();
       if (rgb) this.renderer.applyFinishBlend(rgb, 1.0);
     }
-    this.activeAnim = null;
   }
 
   private nowMs(): number {
@@ -510,6 +906,7 @@ export class SlabEngine {
   private requestFrame(): void {
     if (!this.renderer) return;
     if (typeof requestAnimationFrame !== 'function') {
+      this.flushPendingStrokes();
       this.renderer.render();
       return;
     }
@@ -536,26 +933,77 @@ export class SlabEngine {
     let keepRunning = false;
 
     if (this.activeAnim) {
-      const elapsed = Math.max(0, now - this.activeAnim.startMs);
-      const rawT = clamp(elapsed / this.activeAnim.durationMs, 0, 1);
-      // Cubic ease-out for crisp tactile blade snap
-      const easedT = 1 - Math.pow(1 - rawT, 3);
+      const anim = this.activeAnim;
+      const elapsed = Math.max(0, now - anim.startMs);
+      const rawT = clamp(elapsed / anim.durationMs, 0, 1);
 
-      if (this.activeAnim.kind === 'toss') {
-        const done = rawT >= 1;
-        this.renderer.applyTossHalf(easedT, done);
-        if (done) this.activeAnim = null;
-        else keepRunning = true;
-      } else if (this.activeAnim.kind === 'finish') {
-        const done = rawT >= 1;
-        const rgb = this.targetRgb ?? this.computeWeightedAverageRgb();
-        if (rgb) {
-          this.renderer.applyFinishBlend(rgb, done ? 1.0 : 0.24);
+      if (anim.kind === 'swirl') {
+        const pt = this.evalSwirlPoint(rawT, anim.cx, anim.cy, anim.rx, anim.ry);
+        const angle = Math.atan2(pt.y - anim.lastY, pt.x - anim.lastX);
+        this.strokeSegment(anim.lastX, anim.lastY, pt.x, pt.y, 1.15);
+        anim.lastX = pt.x;
+        anim.lastY = pt.y;
+
+        anim.onFrame?.({
+          progress: rawT,
+          bladeX: pt.x,
+          bladeY: pt.y,
+          angle,
+          blendProgress: this.blendProgress,
+          isBlended: this.blended,
+          knifeTipRgb: this.getKnifeTipColor(),
+        });
+
+        if (rawT >= 1) {
+          this.activeAnim = null;
+          this.flushPendingStrokes();
+          const finalRgb = this.targetRgb ?? this.computeWeightedAverageRgb();
+          if (finalRgb) {
+            this.renderer.applyFinishBlend(finalRgb, 1.0);
+          }
+          for (const dab of this.dabs) {
+            if (finalRgb) dab.rgb = [...finalRgb];
+            dab.mixedAmount = 1;
+            dab.isContrasting = false;
+          }
+          this.blendProgress = 1;
+          this.blended = true;
+          this.hasUntouchedDab = false;
+          anim.resolve();
+        } else {
+          keepRunning = true;
         }
-        if (done) this.activeAnim = null;
-        else keepRunning = true;
+        this.dirty = true;
+      } else {
+        const easedT = 1 - Math.pow(1 - rawT, 3);
+        if (anim.kind === 'toss') {
+          const done = rawT >= 1;
+          this.renderer.applyTossHalf(easedT, done);
+          if (done) this.activeAnim = null;
+          else keepRunning = true;
+        } else if (anim.kind === 'finish') {
+          const done = rawT >= 1;
+          const rgb = this.targetRgb ?? this.computeWeightedAverageRgb();
+          if (rgb) {
+            this.renderer.applyFinishBlend(rgb, done ? 1.0 : 0.24);
+          }
+          if (done) this.activeAnim = null;
+          else keepRunning = true;
+        }
+        this.dirty = true;
       }
-      this.dirty = true;
+    }
+
+    this.flushPendingStrokes();
+
+    // Throttled 32x32 color-homogeneity probe (at most every 250ms, never inside pointermove)
+    if (
+      this.homogeneityDirty &&
+      this.renderer.sampleColorHomogeneity &&
+      now - this.lastHomogeneityCheckMs >= HOMOGENEITY_THROTTLE_MS
+    ) {
+      this.runHomogeneitySample(now);
+      this.recomputeBlendState();
     }
 
     if (this.dirty) {

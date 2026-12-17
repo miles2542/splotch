@@ -45,9 +45,11 @@
   let knifeTipRgb = $state<RgbTuple>([230, 226, 220]);
 
   let activePointerId: number | null = null;
-  let lastNormX = 0;
-  let lastNormY = 0;
+  let cachedRect: DOMRect | null = null;
+  let lastBladeX = 0;
+  let lastBladeY = 0;
   let lastTimeMs = 0;
+  let blendReady = $state(false);
 
   let showTossBadge = $state(false);
   let tossBadgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -86,7 +88,19 @@
 
   // Show mix-readiness pill only when 2+ dabs are on slab and not replaying
   const showReadiness = $derived(!isEmpty && dabCount >= 2 && !isReplayingOptimal);
-  const isReady = $derived(mixProgress >= 0.72);
+  const isReady = $derived(blendReady);
+
+  $effect(() => {
+    // Re-sync true homogeneity readiness whenever dabCount, isEmpty, or mixProgress changes
+    void dabCount;
+    void isEmpty;
+    void mixProgress;
+    blendReady = slab.isBlended();
+  });
+
+  $effect(() => {
+    slab.setHandedness(handedness);
+  });
 
   onMount(() => {
     if (!canvasEl) return;
@@ -136,12 +150,14 @@
     }
   });
 
-  function getNormalizedCoords(ev: PointerEvent): { x: number; y: number } {
-    if (!containerEl) return { x: 0.5, y: 0.5 };
-    const rect = containerEl.getBoundingClientRect();
-    const x = Math.max(0.02, Math.min(0.98, (ev.clientX - rect.left) / Math.max(1, rect.width)));
-    const y = Math.max(0.02, Math.min(0.98, (ev.clientY - rect.top) / Math.max(1, rect.height)));
-    return { x, y };
+  function getNormalizedCoords(ev: PointerEvent, rectOverride?: DOMRect | null): { x: number; y: number; width: number; height: number } {
+    const rect = rectOverride ?? containerEl?.getBoundingClientRect();
+    if (!rect) return { x: 0.5, y: 0.5, width: 360, height: 360 };
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    const x = Math.max(0.02, Math.min(0.98, (ev.clientX - rect.left) / width));
+    const y = Math.max(0.02, Math.min(0.98, (ev.clientY - rect.top) / height));
+    return { x, y, width, height };
   }
 
   function handlePointerDown(ev: PointerEvent) {
@@ -153,14 +169,16 @@
     audioBridge.unlock();
     onFirstInteraction();
 
-    const { x, y } = getNormalizedCoords(ev);
-    lastNormX = x;
-    lastNormY = y;
+    cachedRect = containerEl?.getBoundingClientRect() ?? null;
+    const { x, y } = getNormalizedCoords(ev, cachedRect);
+    const pose = slab.resolveBladeTip(x, y, handedness);
+    lastBladeX = pose.bladeX;
+    lastBladeY = pose.bladeY;
     lastTimeMs = performance.now();
 
     clearParkTimer();
-    knifeX = x;
-    knifeY = y;
+    knifeX = pose.handleX;
+    knifeY = pose.handleY;
     knifeDragging = true;
     knifeParked = false;
     knifeVisible = true;
@@ -170,25 +188,24 @@
 
   function handlePointerMove(ev: PointerEvent) {
     if (activePointerId !== ev.pointerId || isReplayingOptimal) return;
-    const { x, y } = getNormalizedCoords(ev);
+    const { x, y, width, height } = getNormalizedCoords(ev, cachedRect);
+    const pose = slab.resolveBladeTip(x, y, handedness);
     const now = performance.now();
     const dt = Math.max(4, now - lastTimeMs);
 
-    const dx = x - lastNormX;
-    const dy = y - lastNormY;
+    const dx = pose.bladeX - lastBladeX;
+    const dy = pose.bladeY - lastBladeY;
     const dist = Math.hypot(dx, dy);
 
     if (dist > 0.002) {
       const speed = Math.min(3.5, (dist / dt) * 160);
-      const rect = containerEl?.getBoundingClientRect();
-      const pixelDist = rect
-        ? Math.hypot(dx * Math.max(1, rect.width), dy * Math.max(1, rect.height))
-        : dist * 360;
+      const pixelDist = Math.hypot(dx * width, dy * height);
       const speedPxPerMs = pixelDist / dt;
       const angle = Math.atan2(dy, dx);
 
-      slab.strokeKnife(lastNormX, lastNormY, x, y, speed, angle);
-      onMixProgressChange(slab.getMixProgress());
+      slab.strokeKnife(lastBladeX, lastBladeY, pose.bladeX, pose.bladeY, speed, angle);
+      onMixProgressChange(slab.getBlendProgress());
+      blendReady = slab.isBlended();
       knifeTipRgb = slab.getKnifeTipColor();
 
       // Subtle springy wrist tilt along horizontal travel
@@ -204,32 +221,37 @@
         }
       }, 75);
 
-      lastNormX = x;
-      lastNormY = y;
+      lastBladeX = pose.bladeX;
+      lastBladeY = pose.bladeY;
       lastTimeMs = now;
     }
 
-    knifeX = x;
-    knifeY = y;
+    knifeX = pose.handleX;
+    knifeY = pose.handleY;
   }
 
   function handlePointerEnd(ev: PointerEvent) {
     if (activePointerId !== ev.pointerId) return;
     activePointerId = null;
+    cachedRect = null;
     knifeDragging = false;
     knifeTiltDeg = 0;
     clearScrapeIdleTimer();
+    const state = slab.endStroke();
+    onMixProgressChange(state.blendProgress);
+    blendReady = state.isBlended;
     audioBridge.onKnifeEnd();
     scheduleKnifePark();
   }
 
-  // Knife orientation: Right-handed points blade upper-left, handle lower-right.
-  // Left-handed mirrors horizontally so the handle extends lower-left.
+  // Knife orientation: fingertip holds the wooden handle (72%, 72%) so the steel blade
+  // operates clearly up-and-left (right-handed) or up-and-right (left-handed).
   const knifeTransform = $derived(() => {
     const flip = handedness === 'left' ? -1 : 1;
+    const anchorX = handedness === 'left' ? -28 : -72;
     const baseTilt = knifeTiltDeg * flip;
     const scale = knifeDragging ? 1.0 : 0.94;
-    return `translate(-18%, -16%) scaleX(${flip}) rotate(${baseTilt.toFixed(1)}deg) scale(${scale})`;
+    return `translate(${anchorX}%, -72%) scaleX(${flip}) rotate(${baseTilt.toFixed(1)}deg) scale(${scale})`;
   });
 </script>
 

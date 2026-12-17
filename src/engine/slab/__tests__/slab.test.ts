@@ -10,11 +10,16 @@ import {
   totalVolume,
 } from '../../color';
 import {
+  computeHomogeneityFromRgba,
   DAB_BOUND_MAX,
   DAB_BOUND_MIN,
+  DEFAULT_HANDLE_TO_BLADE_OFFSET,
+  evaluateNeutralStudioLighting,
   MAX_SLAB_DPR,
+  resolveBladeTipFromHandle,
   SlabEngine,
   type RgbTuple,
+  type SwirlReplayFrame,
 } from '../index';
 
 function createHeadlessCanvas(width = 360, height = 360): HTMLCanvasElement {
@@ -135,11 +140,12 @@ describe('SlabEngine', () => {
     }
   });
 
-  it('tracks mixProgress monotonically under knife strokes and converges to Kubelka-Munk target color', () => {
+  it('tracks blendProgress and isBlended accurately and converges to Kubelka-Munk target color', () => {
     const engine = new SlabEngine();
     engine.mount(createHeadlessCanvas(), { autoResize: false });
 
-    expect(engine.getMixProgress()).toBe(0);
+    expect(engine.getBlendProgress()).toBe(0);
+    expect(engine.isBlended()).toBe(false);
     expect(engine.isEmpty()).toBe(true);
 
     // Build a real Kubelka-Munk mix (Hansa Yellow + Phthalo Blue -> emerald green)
@@ -150,7 +156,8 @@ describe('SlabEngine', () => {
     engine.dropDab(yellowRgb, 0.45, 0.5);
 
     // Single pigment is already uniform
-    expect(engine.getMixProgress()).toBe(1);
+    expect(engine.getBlendProgress()).toBe(1);
+    expect(engine.isBlended()).toBe(true);
     expect(engine.getKnifeTipColor()).toEqual(yellowRgb);
 
     kmMix = addDab(kmMix, 'phthalo_blue', 1);
@@ -161,44 +168,185 @@ describe('SlabEngine', () => {
     engine.setTargetColor(targetRgb);
     engine.dropDab(blueRgb, 0.55, 0.5);
 
-    // Adding a contrasting pigment must drop mixProgress below 1
-    const afterSecondDab = engine.getMixProgress();
-    expect(afterSecondDab).toBeLessThan(0.8);
-    expect(afterSecondDab).toBeGreaterThanOrEqual(0);
+    // Adding a contrasting pigment must drop blendProgress and clear isBlended
+    const afterSecondDab = engine.getBlendProgress();
+    expect(afterSecondDab).toBeLessThan(0.6);
+    expect(engine.isBlended()).toBe(false);
 
-    // Stroking far away from paint must not advance mixProgress
+    // Stroking far away from paint must not advance blendProgress
     engine.strokeKnife(0.02, 0.02, 0.08, 0.08, 1.0);
-    expect(engine.getMixProgress()).toBe(afterSecondDab);
+    expect(engine.getBlendProgress()).toBe(afterSecondDab);
+    expect(engine.isBlended()).toBe(false);
 
-    // Repeated knife strokes across the paint cluster advance mixProgress monotonically to 1
+    // Repeated knife strokes across the paint cluster advance blendProgress monotonically to blended
     let prev = afterSecondDab;
-    for (let i = 0; i < 12; i++) {
-      const fromX = i % 2 === 0 ? 0.35 : 0.65;
-      const toX = i % 2 === 0 ? 0.65 : 0.35;
+    for (let i = 0; i < 14; i++) {
+      const fromX = i % 2 === 0 ? 0.34 : 0.66;
+      const toX = i % 2 === 0 ? 0.66 : 0.34;
       engine.strokeKnife(fromX, 0.5, toX, 0.5, 1.2);
-      const curr = engine.getMixProgress();
+      const curr = engine.getBlendProgress();
       expect(curr).toBeGreaterThanOrEqual(prev);
       expect(curr).toBeLessThanOrEqual(1);
       prev = curr;
     }
-    expect(engine.getMixProgress()).toBe(1);
+    expect(engine.isBlended()).toBe(true);
+    expect(engine.getBlendProgress()).toBeGreaterThanOrEqual(0.82);
 
     // smoothFinishBlend locks exact Kubelka-Munk target color on knife tip
     engine.smoothFinishBlend();
-    expect(engine.getMixProgress()).toBe(1);
+    expect(engine.getBlendProgress()).toBe(1);
+    expect(engine.isBlended()).toBe(true);
     expect(engine.getKnifeTipColor()).toEqual(targetRgb);
+  });
+
+  it('returns isBlended = false when an unmixed yellow dab sits on blended green paint, and true once swept', () => {
+    const engine = new SlabEngine();
+    engine.mount(createHeadlessCanvas(), { autoResize: false });
+
+    const greenRgb: RgbTuple = [72, 128, 76];
+    const yellowRgb = hexToSRGB(PIGMENT_BY_ID.hansa_yellow.hex);
+    const mixedTargetRgb: RgbTuple = [118, 152, 66];
+
+    // Establish a 5-dab blended green slab (reproducing the 6th-dab real-device bug)
+    engine.setTargetColor(greenRgb);
+    for (let i = 0; i < 5; i++) {
+      engine.dropDab(greenRgb, 0.38 + i * 0.03, 0.5);
+    }
+    engine.smoothFinishBlend();
+    expect(engine.isBlended()).toBe(true);
+
+    // Drop a contrasting unmixed yellow dab off to the right
+    engine.setTargetColor(mixedTargetRgb);
+    engine.dropDab(yellowRgb, 0.72, 0.48);
+
+    // Must immediately report NOT blended while the yellow dab sits untouched
+    expect(engine.isBlended()).toBe(false);
+    expect(engine.getBlendState().hasUntouchedDab).toBe(true);
+    expect(engine.getBlendProgress()).toBeLessThan(0.6);
+
+    // Stroking ONLY on the left green region without touching the yellow dab must keep isBlended = false
+    for (let i = 0; i < 12; i++) {
+      engine.strokeKnife(0.22, 0.45, 0.42, 0.55, 1.3);
+    }
+    expect(engine.isBlended()).toBe(false);
+    expect(engine.getBlendState().hasUntouchedDab).toBe(true);
+
+    // Now sweep directly through the yellow dab and fold it into the green slab
+    for (let i = 0; i < 16; i++) {
+      const fromX = i % 2 === 0 ? 0.34 : 0.78;
+      const toX = i % 2 === 0 ? 0.78 : 0.34;
+      engine.strokeKnife(fromX, 0.48, toX, 0.49, 1.3);
+    }
+    expect(engine.isBlended()).toBe(true);
+    expect(engine.getBlendState().hasUntouchedDab).toBe(false);
+  });
+
+  it('detects color spread on 32x32 RGBA homogeneity samples (unmixed yellow patch vs uniform green)', () => {
+    const totalPixels = 32 * 32;
+    const unmixed = new Uint8Array(totalPixels * 4);
+    const uniform = new Uint8Array(totalPixels * 4);
+
+    for (let i = 0; i < totalPixels; i++) {
+      const idx = i * 4;
+      // 90% green paint, 10% bright unmixed yellow dab
+      const isYellowPatch = i < Math.floor(totalPixels * 0.1);
+      unmixed[idx] = isYellowPatch ? 247 : 74;
+      unmixed[idx + 1] = isYellowPatch ? 226 : 128;
+      unmixed[idx + 2] = isYellowPatch ? 37 : 78;
+      unmixed[idx + 3] = 255;
+
+      uniform[idx] = 104;
+      uniform[idx + 1] = 148;
+      uniform[idx + 2] = 70;
+      uniform[idx + 3] = 255;
+    }
+
+    const unmixedStats = computeHomogeneityFromRgba(unmixed)!;
+    const uniformStats = computeHomogeneityFromRgba(uniform)!;
+
+    expect(unmixedStats.sampleCount).toBe(totalPixels);
+    expect(unmixedStats.rmsSpread).toBeGreaterThan(0.12);
+    expect(unmixedStats.p98Spread).toBeGreaterThan(0.3);
+
+    expect(uniformStats.sampleCount).toBe(totalPixels);
+    expect(uniformStats.rmsSpread).toBeCloseTo(0, 5);
+    expect(uniformStats.p98Spread).toBeLessThan(0.02);
+  });
+
+  it('computes handle-to-blade offset up-and-left for right-handed and up-and-right for left-handed', () => {
+    const rightPose = resolveBladeTipFromHandle(0.6, 0.65, 'right');
+    expect(rightPose.handleX).toBeCloseTo(0.6, 5);
+    expect(rightPose.handleY).toBeCloseTo(0.65, 5);
+    expect(rightPose.bladeX).toBeCloseTo(0.6 + DEFAULT_HANDLE_TO_BLADE_OFFSET.dx, 5);
+    expect(rightPose.bladeY).toBeCloseTo(0.65 + DEFAULT_HANDLE_TO_BLADE_OFFSET.dy, 5);
+    expect(rightPose.bladeX).toBeLessThan(rightPose.handleX);
+    expect(rightPose.bladeY).toBeLessThan(rightPose.handleY);
+
+    const leftPose = resolveBladeTipFromHandle(0.4, 0.65, 'left');
+    expect(leftPose.bladeX).toBeCloseTo(0.4 - DEFAULT_HANDLE_TO_BLADE_OFFSET.dx, 5);
+    expect(leftPose.bladeY).toBeCloseTo(0.65 + DEFAULT_HANDLE_TO_BLADE_OFFSET.dy, 5);
+    expect(leftPose.bladeX).toBeGreaterThan(leftPose.handleX);
+    expect(leftPose.bladeY).toBeLessThan(leftPose.handleY);
+
+    // Clamping near top-left edge stays within safe slab bounds
+    const clamped = resolveBladeTipFromHandle(0.02, 0.02, 'right');
+    expect(clamped.bladeX).toBeGreaterThanOrEqual(0.02);
+    expect(clamped.bladeY).toBeGreaterThanOrEqual(0.02);
+  });
+
+  it('preserves exact sRGB identity on flat puddles and strictly achromatic lighting on ridges', () => {
+    // All 9 studio pigments + neutral grays must be bit-exact on flat puddles (grad = 0, rim = 0)
+    const testColors: RgbTuple[] = [
+      ...Object.values(PIGMENT_BY_ID).map((p) => hexToSRGB(p.hex)),
+      [119, 119, 119],
+      [239, 236, 230],
+      [255, 255, 255],
+      [0, 0, 0],
+    ];
+
+    for (const rgb of testColors) {
+      const lit = evaluateNeutralStudioLighting(rgb, 0, 0, 1, 0);
+      expect(lit).toEqual(rgb);
+    }
+
+    // Sloped ridge on neutral mid-gray must stay strictly achromatic (zero warm/cool tint)
+    const litRidge = evaluateNeutralStudioLighting([128, 128, 128], 0.35, -0.35, 1, 0);
+    expect(litRidge[0]).toBe(litRidge[1]);
+    expect(litRidge[1]).toBe(litRidge[2]);
+    expect(litRidge[0]).toBeGreaterThan(128);
+  });
+
+  it('drives programmatic figure-8 swirl replay via animateSwirlMix to blend dabs', async () => {
+    const engine = new SlabEngine();
+    engine.mount(createHeadlessCanvas(), { autoResize: false });
+
+    const red = hexToSRGB(PIGMENT_BY_ID.cadmium_red.hex);
+    const yellow = hexToSRGB(PIGMENT_BY_ID.hansa_yellow.hex);
+    const orange: RgbTuple = [238, 134, 38];
+
+    engine.setTargetColor(orange);
+    engine.dropDab(red, 0.42, 0.48);
+    engine.dropDab(yellow, 0.58, 0.52);
+    expect(engine.isBlended()).toBe(false);
+
+    const frames: SwirlReplayFrame[] = [];
+    await engine.animateSwirlMix(600, (f) => frames.push(f));
+
+    expect(frames.length).toBeGreaterThan(10);
+    expect(frames[frames.length - 1].progress).toBe(1);
+    expect(engine.isBlended()).toBe(true);
+    expect(engine.getBlendProgress()).toBe(1);
+    expect(engine.getKnifeTipColor()).toEqual(orange);
   });
 
   it('preserves tossHalf volume invariants matching PigmentMix.tossHalf()', () => {
     const engine = new SlabEngine();
     engine.mount(createHeadlessCanvas(), { autoResize: false });
 
-    // No-op on empty slab
     engine.tossHalf();
     expect(engine.getVolume()).toBe(0);
     expect(engine.isEmpty()).toBe(true);
 
-    // Add 3 dabs to both PigmentMix and SlabEngine
     let kmMix = createPigmentMix('classic_10dab');
     kmMix = addDab(kmMix, 'titanium_white', 1);
     kmMix = addDab(kmMix, 'titanium_white', 1);
@@ -210,7 +358,6 @@ describe('SlabEngine', () => {
 
     expect(engine.getVolume()).toBeCloseTo(totalVolume(kmMix), 6);
 
-    // Repeated tossHalf preserves continuous floating-point halving (3 -> 1.5 -> 0.75 -> 0.375)
     for (let step = 0; step < 3; step++) {
       kmMix = tossPigmentMixHalf(kmMix);
       engine.tossHalf();
@@ -218,11 +365,11 @@ describe('SlabEngine', () => {
       expect(engine.isEmpty()).toBe(false);
     }
 
-    // Clear resets everything
     engine.clear();
     expect(engine.getVolume()).toBe(0);
     expect(engine.getDabCount()).toBe(0);
-    expect(engine.getMixProgress()).toBe(0);
+    expect(engine.getBlendProgress()).toBe(0);
+    expect(engine.isBlended()).toBe(false);
     expect(engine.getKnifeTipColor()).toEqual([0, 0, 0]);
     expect(engine.isEmpty()).toBe(true);
   });

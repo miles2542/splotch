@@ -1,9 +1,13 @@
+import { computeHomogeneityFromRgba } from './slabMath';
 import type {
+  ColorHomogeneityStats,
   DabPlacement,
   KnifeStrokeParams,
   ReadonlyRgbTuple,
   SlabRenderer,
 } from './types';
+
+const SAMPLE_SIZE = 32;
 
 function clampByte(v: number): number {
   return Math.max(0, Math.min(255, Math.round(v)));
@@ -18,8 +22,8 @@ function rgbCss(rgb: ReadonlyRgbTuple, alpha = 1): string {
 
 /**
  * Canvas2D fallback impasto renderer implementing the exact SlabRenderer contract.
- * Maintains a separate offscreen paint buffer so neutral studio ridge highlights
- * and perimeter AO never bias the underlying flat pigment color.
+ * Uses smooth organic paint mounds, creamy ribbon strokes (zero comb striations),
+ * strictly neutral studio highlights, and a reusable 32x32 homogeneity sampler.
  */
 export class Canvas2DSlabRenderer implements SlabRenderer {
   readonly backend = 'canvas2d' as const;
@@ -28,6 +32,8 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private paintCanvas: HTMLCanvasElement | null = null;
   private paintCtx: CanvasRenderingContext2D | null = null;
+  private sampleCanvas: HTMLCanvasElement | null = null;
+  private sampleCtx: CanvasRenderingContext2D | null = null;
 
   private width = 300;
   private height = 300;
@@ -45,10 +51,10 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     this.canvas = canvas;
     this.ctx = ctx;
     this.surfaceRgb = [initialSurfaceRgb[0], initialSurfaceRgb[1], initialSurfaceRgb[2]];
-    this.initBackingBuffer();
+    this.initBackingBuffers();
   }
 
-  private initBackingBuffer(): void {
+  private initBackingBuffers(): void {
     if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
       const offscreen = document.createElement('canvas');
       const offCtx =
@@ -57,6 +63,17 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       if (offCtx) {
         this.paintCanvas = offscreen;
         this.paintCtx = offCtx;
+      }
+
+      const sampler = document.createElement('canvas');
+      sampler.width = SAMPLE_SIZE;
+      sampler.height = SAMPLE_SIZE;
+      const sCtx =
+        (sampler.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' }) as CanvasRenderingContext2D | null) ??
+        sampler.getContext('2d');
+      if (sCtx) {
+        this.sampleCanvas = sampler;
+        this.sampleCtx = sCtx;
       }
     }
   }
@@ -69,7 +86,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
 
     if (this.width === pixelW && this.height === pixelH) return;
 
-    // Preserve existing paint layer across resize if backing canvas exists.
     let snapshot: HTMLCanvasElement | null = null;
     if (this.paintCanvas && this.paintCtx && this.width > 0 && this.height > 0) {
       if (typeof document !== 'undefined') {
@@ -108,15 +124,16 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
 
     target.save();
 
-    // Organic thick impasto silhouette (multi-harmonic wobble around circle)
+    // Soft organic ruffled acrylic mound silhouette (no rigid polygon corners)
     target.beginPath();
-    const steps = 28;
+    const steps = 36;
     for (let i = 0; i <= steps; i++) {
       const theta = (i / steps) * Math.PI * 2;
       const wobble =
         1 +
-        0.075 * Math.sin(theta * 3 + dab.seed * 6.28) +
-        0.045 * Math.cos(theta * 5 - dab.seed * 11.3);
+        0.055 * Math.sin(theta * 2 + dab.seed * 6.28) +
+        0.035 * Math.cos(theta * 3 - dab.seed * 11.3) +
+        0.02 * Math.sin(theta * 4 + dab.seed * 19.7);
       const px = cx + Math.cos(theta) * r * wobble;
       const py = cy + Math.sin(theta) * r * wobble;
       if (i === 0) target.moveTo(px, py);
@@ -124,16 +141,15 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     }
     target.closePath();
 
-    // Exact sRGB pigment base (strictly neutral, zero color shift)
     target.fillStyle = rgbCss(dab.rgb);
     target.fill();
 
-    // Neutral achromatic perimeter shadow (bottom-right) & studio specular arc (top-left)
+    // Neutral achromatic perimeter shadow & glossy wet-paint crown highlight
     target.clip();
     const shadowGrad = target.createRadialGradient(
       cx - r * 0.22,
       cy - r * 0.22,
-      r * 0.2,
+      r * 0.18,
       cx,
       cy,
       r * 1.12,
@@ -144,11 +160,10 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     target.fillStyle = shadowGrad;
     target.fillRect(cx - r * 1.2, cy - r * 1.2, r * 2.4, r * 2.4);
 
-    // Sculpted upper-left wet-paint ridge highlight (pure achromatic white)
     target.beginPath();
-    target.arc(cx - r * 0.22, cy - r * 0.24, r * 0.52, Math.PI * 0.95, Math.PI * 1.62);
-    target.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-    target.lineWidth = Math.max(1.5, r * 0.11);
+    target.arc(cx - r * 0.2, cy - r * 0.22, r * 0.46, Math.PI * 0.98, Math.PI * 1.58);
+    target.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+    target.lineWidth = Math.max(2, r * 0.13);
     target.lineCap = 'round';
     target.stroke();
 
@@ -162,7 +177,7 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     const y0 = params.y0 * this.height;
     const x1 = params.x1 * this.width;
     const y1 = params.y1 * this.height;
-    const bladePx = Math.max(6, params.bladeWidth * minDim);
+    const bladePx = Math.max(8, params.bladeWidth * minDim * (params.pressure ?? 1));
 
     const dx = x1 - x0;
     const dy = y1 - y0;
@@ -174,9 +189,11 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
 
     target.save();
 
-    // Pull smeared corridor toward analytical target color as mixing progresses.
     if (params.targetRgb) {
-      const pullAlpha = Math.max(0.06, Math.min(0.65, params.pullStrength * (0.35 + params.mixProgress * 0.65)));
+      const pullAlpha = Math.max(
+        0.08,
+        Math.min(0.68, params.pullStrength * (0.3 + params.mixProgress * 0.7)),
+      );
       target.beginPath();
       target.moveTo(x0, y0);
       target.lineTo(x1, y1);
@@ -186,29 +203,17 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       target.stroke();
     }
 
-    // Parallel palette-knife impasto ridges (pure achromatic white/black micro-striations)
-    const ridgeCount = 4;
-    for (let i = 0; i < ridgeCount; i++) {
-      const t = (i / (ridgeCount - 1)) * 2 - 1; // -1..1 across blade
-      const offset = t * bladePx * 0.42;
-      const ox = nx * offset;
-      const oy = ny * offset;
+    // Creamy rolled paint berms along the two outer edges of the blade (no comb stripes)
+    const edgeOffset = bladePx * 0.44;
+    for (const side of [-1, 1]) {
+      const ox = nx * edgeOffset * side;
+      const oy = ny * edgeOffset * side;
 
-      // Lit crest (neutral white)
       target.beginPath();
-      target.moveTo(x0 + ox - nx * 0.8 * this.dpr, y0 + oy - ny * 0.8 * this.dpr);
-      target.lineTo(x1 + ox - nx * 0.8 * this.dpr, y1 + oy - ny * 0.8 * this.dpr);
-      target.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-      target.lineWidth = Math.max(1, 1.2 * this.dpr);
-      target.lineCap = 'round';
-      target.stroke();
-
-      // Shadow trough (neutral black)
-      target.beginPath();
-      target.moveTo(x0 + ox + nx * 0.8 * this.dpr, y0 + oy + ny * 0.8 * this.dpr);
-      target.lineTo(x1 + ox + nx * 0.8 * this.dpr, y1 + oy + ny * 0.8 * this.dpr);
-      target.strokeStyle = 'rgba(0, 0, 0, 0.10)';
-      target.lineWidth = Math.max(1, 1.2 * this.dpr);
+      target.moveTo(x0 + ox, y0 + oy);
+      target.lineTo(x1 + ox, y1 + oy);
+      target.strokeStyle = side < 0 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.11)';
+      target.lineWidth = Math.max(1.5, 2.2 * this.dpr);
       target.lineCap = 'round';
       target.stroke();
     }
@@ -221,7 +226,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     this.activeCutProgress = commit ? null : p;
 
     if (commit && this.paintCtx) {
-      // Cleanly remove the right half of the paint slab along x = 0.5
       const cutX = Math.floor(this.width * 0.5);
       this.paintCtx.clearRect(cutX, 0, this.width - cutX, this.height);
     }
@@ -230,12 +234,21 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
   applyFinishBlend(targetRgb: ReadonlyRgbTuple, blendStep: number): void {
     if (!this.paintCtx) return;
     const alpha = Math.max(0.05, Math.min(1, blendStep));
-    // Source-atop fills only existing paint pixels, converging flat areas to exact target sRGB.
     this.paintCtx.save();
     this.paintCtx.globalCompositeOperation = 'source-atop';
     this.paintCtx.fillStyle = rgbCss(targetRgb, alpha);
     this.paintCtx.fillRect(0, 0, this.width, this.height);
     this.paintCtx.restore();
+  }
+
+  sampleColorHomogeneity(): ColorHomogeneityStats | null {
+    if (!this.paintCanvas || !this.sampleCanvas || !this.sampleCtx) return null;
+    if (typeof this.sampleCtx.getImageData !== 'function') return null;
+
+    this.sampleCtx.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+    this.sampleCtx.drawImage(this.paintCanvas, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+    const img = this.sampleCtx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+    return computeHomogeneityFromRgba(img.data, 160);
   }
 
   clear(): void {
@@ -246,7 +259,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
   }
 
   render(): void {
-    // Paint neutral ceramic/gray/slate slab surface
     this.ctx.fillStyle = rgbCss(this.surfaceRgb);
     this.ctx.fillRect(0, 0, this.width, this.height);
 
@@ -256,7 +268,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       const cutX = Math.floor(this.width * 0.5);
       const slideOffset = this.activeCutProgress * this.width * 0.55;
 
-      // Stationary left half
       this.ctx.save();
       this.ctx.beginPath();
       this.ctx.rect(0, 0, cutX, this.height);
@@ -264,7 +275,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       this.ctx.drawImage(this.paintCanvas, 0, 0);
       this.ctx.restore();
 
-      // Swept-away right half
       this.ctx.save();
       this.ctx.globalAlpha = Math.max(0, 1 - this.activeCutProgress * 1.15);
       this.ctx.beginPath();
@@ -283,6 +293,12 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       this.paintCanvas.height = 0;
       this.paintCanvas = null;
       this.paintCtx = null;
+    }
+    if (this.sampleCanvas) {
+      this.sampleCanvas.width = 0;
+      this.sampleCanvas.height = 0;
+      this.sampleCanvas = null;
+      this.sampleCtx = null;
     }
   }
 }

@@ -1,9 +1,15 @@
+import { computeHomogeneityFromRgba } from './slabMath';
 import type {
+  ColorHomogeneityStats,
   DabPlacement,
   KnifeStrokeParams,
   ReadonlyRgbTuple,
   SlabRenderer,
 } from './types';
+
+const HOMOGENEITY_SAMPLE_SIZE = 32;
+const CLEAR_COLOR_ZERO = new Float32Array([0, 0, 0, 0]);
+const CLEAR_HEIGHT_NEUTRAL = new Float32Array([0, 0.5, 0, 0]);
 
 const FULLSCREEN_VERT = `#version 300 es
 precision highp float;
@@ -13,6 +19,32 @@ void main() {
   float y = float((gl_VertexID & 2) << 1) - 1.0;
   vUv = vec2(x, y) * 0.5 + 0.5;
   gl_Position = vec4(x, y, 0.0, 1.0);
+}
+`;
+
+const NOISE_GLSL = `
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm2(vec2 p) {
+  float v = 0.0;
+  v += 0.65 * vnoise(p);
+  v += 0.35 * vnoise(p * 2.07 + vec2(17.3, 9.2));
+  return v;
 }
 `;
 
@@ -31,6 +63,8 @@ uniform float uAspect;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outHeight;
 
+${NOISE_GLSL}
+
 void main() {
   vec4 prevColor = texture(uColorTex, vUv);
   vec4 prevHeight = texture(uHeightTex, vUv);
@@ -40,11 +74,11 @@ void main() {
   float dist = length(d);
   float theta = atan(d.y, d.x);
 
-  // Organic multi-harmonic dollop silhouette so every squeezed dab feels sculptural
-  float wobble = 1.0
-    + 0.08 * sin(theta * 3.0 + uSeed * 6.2831)
-    + 0.045 * cos(theta * 5.0 - uSeed * 11.7)
-    + 0.025 * sin(theta * 7.0 + uSeed * 19.1);
+  // Soft, organic heavy-body acrylic mound silhouette (no rigid polygons or spiral stamps)
+  vec2 dir = dist > 1e-5 ? d / dist : vec2(1.0, 0.0);
+  float edgeNoise = fbm2(dir * 1.45 + vec2(uSeed * 13.7, uSeed * 7.3)) - 0.5;
+  float eccentricity = 0.055 * sin(theta * 2.0 + uSeed * 6.28318);
+  float wobble = 1.0 + edgeNoise * 0.22 + eccentricity;
   float r = max(0.001, uRadius * wobble);
   float normDist = dist / r;
 
@@ -54,25 +88,26 @@ void main() {
     return;
   }
 
-  // Crisp paint rim with plump dome profile and swirled tube-tip peak
+  // Smooth creamy dome with a soft squeezed crown and plump rolled margin
   float mask = 1.0 - smoothstep(0.84, 1.02, normDist);
-  float dome = pow(max(0.0, 1.0 - normDist * normDist), 0.58);
-  float swirlPeak = 0.18 * exp(-normDist * normDist * 7.5)
-    * (0.5 + 0.5 * sin(theta * 2.0 + normDist * 9.0 + uSeed * 12.0));
-  float rimBead = 0.09 * exp(-pow((normDist - 0.78) * 7.0, 2.0));
-  float dabHeight = (dome * 0.78 + swirlPeak + rimBead) * mask;
+  float dome = pow(max(0.0, 1.0 - normDist * normDist), 0.62);
 
-  // Fine concentric ridge micro-detail centered around 0.5
-  float micro = 0.5 + 0.38 * sin(normDist * 22.0 + theta * 2.0 + uSeed * 8.0) * mask * (1.0 - normDist * 0.5);
+  vec2 peakDir = vec2(cos(uSeed * 6.28318), sin(uSeed * 6.28318));
+  vec2 localP = d / r;
+  vec2 peakDelta = localP - peakDir * 0.16;
+  float squeezedCrown = 0.22 * exp(-dot(peakDelta, peakDelta) * 5.2);
+  float softFold = 0.05 * (fbm2(localP * 2.2 + vec2(uSeed * 9.1, uSeed * 4.3)) - 0.5) * dome;
+  float rolledRim = 0.075 * exp(-pow((normDist - 0.74) * 4.8, 2.0));
+  float dabHeight = (dome * 0.80 + squeezedCrown + rolledRim + softFold) * mask;
 
-  // Fresh dab sits thickly atop existing paint while preserving rim blending
-  float blendW = smoothstep(0.05, 0.75, mask);
-  vec3 nextRgb = mix(prevColor.rgb, uColor, prevColor.a < 0.02 ? 1.0 : blendW * 0.94);
+  // Fresh acrylic mound sits thickly atop existing paint while preserving smooth edge blending
+  float blendW = smoothstep(0.04, 0.72, mask);
+  vec3 nextRgb = mix(prevColor.rgb, uColor, prevColor.a < 0.02 ? 1.0 : blendW * 0.96);
   float nextAlpha = max(prevColor.a, mask);
 
-  float nextH = max(prevHeight.r, dabHeight) + min(prevHeight.r, dabHeight) * 0.28;
-  float nextMicro = mix(prevHeight.g, micro, blendW);
-  float nextStir = mix(prevHeight.b, 0.0, blendW * 0.85);
+  float nextH = max(prevHeight.r, dabHeight) + min(prevHeight.r, dabHeight) * 0.24;
+  float nextMicro = mix(prevHeight.g, 0.5, blendW);
+  float nextStir = mix(prevHeight.b, 0.0, blendW * 0.92);
   float nextWet = max(prevHeight.a, mask);
 
   outColor = vec4(nextRgb, clamp(nextAlpha, 0.0, 1.0));
@@ -95,15 +130,13 @@ uniform float uHasTarget;
 uniform float uPullStrength;
 uniform float uMixProgress;
 uniform float uAspect;
+uniform float uPressure;
+uniform vec2 uTexelSize;
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outHeight;
 
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
+${NOISE_GLSL}
 
 void main() {
   vec4 currColor = texture(uColorTex, vUv);
@@ -129,57 +162,78 @@ void main() {
   float perp = dot(relAspect, perpAspect);
   float absPerp = abs(perp);
 
-  // Distance to capsule segment in aspect-corrected space
+  float halfW = max(0.012, uBladeWidth * 0.5);
   float endDist = abs(along - clampedAlong);
-  float radial = length(vec2(endDist, max(0.0, absPerp - uBladeWidth * 0.55)));
-  float halfW = max(0.008, uBladeWidth * 0.5);
+  float radial = length(vec2(endDist, max(0.0, absPerp - halfW * 0.72)));
 
-  if (radial > halfW * 1.45) {
+  if (radial > halfW * 1.48) {
     outColor = currColor;
     outHeight = currHeight;
     return;
   }
 
-  float bladeMask = 1.0 - smoothstep(halfW * 0.25, halfW * 1.05, radial);
-  float edgeZone = exp(-pow((absPerp - halfW * 0.88) / (halfW * 0.26), 2.0))
-    * (1.0 - smoothstep(0.0, halfW * 0.8, endDist));
+  float bladeMask = 1.0 - smoothstep(halfW * 0.18, halfW * 1.12, radial);
+  float perpNorm = clamp(perp / halfW, -1.35, 1.35);
+  float endFade = 1.0 - smoothstep(0.0, halfW * 0.85, endDist);
 
-  // Advection upstream along the knife blade with subtle edge curl for realistic paint marbling
-  float speedFactor = clamp(uSpeed * 1.6, 0.25, 1.8);
-  float advectDist = min(segLen * 0.72, halfW * 0.95) * bladeMask * speedFactor;
-  float curl = sin((perp / halfW) * 3.14159) * 0.18 * bladeMask;
+  // Smooth Poiseuille shear + gentle swirl curl stretches pigments into lush curved marbled ribbons
+  float shearProfile = 1.0 - 0.34 * clamp(perpNorm * perpNorm, 0.0, 1.0);
+  float speedFactor = clamp(uSpeed * 1.45, 0.35, 1.65);
+  float advectDist = min(segLen * 0.84, halfW * 1.05) * bladeMask * speedFactor * shearProfile;
+  float curl = sin(clamp(perpNorm, -1.0, 1.0) * 3.14159265) * 0.20 * bladeMask;
   vec2 offsetAspect = -dirAspect * advectDist + perpAspect * (advectDist * curl);
   vec2 sampleUv = clamp(vUv + vec2(offsetAspect.x / uAspect, offsetAspect.y), 0.001, 0.999);
 
   vec4 advColor = texture(uColorTex, sampleUv);
   vec4 advHeight = texture(uHeightTex, sampleUv);
 
-  // Blend advected paint with local paint (carries color forward cleanly)
-  float carry = bladeMask * 0.78 * step(0.02, advColor.a);
-  float nextAlpha = max(currColor.a, advColor.a * bladeMask * 0.92);
-  vec3 smearedRgb = currColor.a < 0.02
-    ? advColor.rgb
-    : mix(currColor.rgb, advColor.rgb, carry);
+  // Gentle 2-tap transverse ribbon diffusion keeps marbled streaks creamy instead of aliased
+  vec2 perpUv = vec2(perpAspect.x / uAspect, perpAspect.y) * max(uTexelSize.x, uTexelSize.y) * 1.25;
+  vec4 advSideA = texture(uColorTex, clamp(sampleUv + perpUv, 0.001, 0.999));
+  vec4 advSideB = texture(uColorTex, clamp(sampleUv - perpUv, 0.001, 0.999));
+  float sideW = (step(0.02, advSideA.a) + step(0.02, advSideB.a)) * 0.14;
+  vec3 smoothAdvRgb = advColor.rgb;
+  if (sideW > 0.01 && advColor.a > 0.02) {
+    vec3 sideAvg = (advSideA.rgb * step(0.02, advSideA.a) + advSideB.rgb * step(0.02, advSideB.a))
+      / max(1.0, step(0.02, advSideA.a) + step(0.02, advSideB.a));
+    smoothAdvRgb = mix(advColor.rgb, sideAvg, sideW * bladeMask);
+  }
 
-  // Smoothly pull stirred paint toward analytical Kubelka-Munk target color
+  float carry = bladeMask * clamp(0.76 * uPressure, 0.45, 0.90) * step(0.02, advColor.a);
+  float nextAlpha = max(currColor.a, advColor.a * bladeMask * 0.94);
+  vec3 smearedRgb = currColor.a < 0.02
+    ? smoothAdvRgb
+    : mix(currColor.rgb, smoothAdvRgb, carry);
+
+  // Organic low-frequency marbling convergence toward analytical Kubelka-Munk target color
   if (uHasTarget > 0.5 && nextAlpha > 0.02) {
-    float marbleWave = 0.65 + 0.35 * sin((perp / halfW) * 14.0 + along * 18.0);
-    float pull = clamp(bladeMask * uPullStrength * (0.28 + 0.72 * uMixProgress) * marbleWave, 0.0, 0.85);
+    float organicMarble = 0.60 + 0.40 * fbm2(vec2(perpNorm * 1.5, along * 4.5));
+    float pull = clamp(bladeMask * uPullStrength * (0.20 + 0.80 * uMixProgress) * organicMarble, 0.0, 0.82);
     smearedRgb = mix(smearedRgb, uTargetColor, pull);
   }
 
-  // Sculpt impasto heightfield: carve parallel striations under blade + push up edge beads
-  float striation = sin((perp / halfW) * 26.0 + hash21(floor(vec2(perp * 90.0, 1.0))) * 1.4);
-  float carvedH = mix(currHeight.r, advHeight.r, carry * 0.85);
-  float paintPresence = smoothstep(0.02, 0.25, nextAlpha);
+  // Creamy impasto heightfield: smooth steel blade dish + rolled lateral paint berms (ZERO corduroy)
+  float hL = texture(uHeightTex, clamp(sampleUv - vec2(uTexelSize.x * 1.3, 0.0), 0.001, 0.999)).r;
+  float hR = texture(uHeightTex, clamp(sampleUv + vec2(uTexelSize.x * 1.3, 0.0), 0.001, 0.999)).r;
+  float hD = texture(uHeightTex, clamp(sampleUv - vec2(0.0, uTexelSize.y * 1.3), 0.001, 0.999)).r;
+  float hU = texture(uHeightTex, clamp(sampleUv + vec2(0.0, uTexelSize.y * 1.3), 0.001, 0.999)).r;
+  float relaxedAdvH = (advHeight.r * 2.0 + hL + hR + hD + hU) / 6.0;
 
-  // Flatten center slightly while leaving crisp parallel knife grooves and raised outer bead
-  float targetKnifeH = clamp(carvedH * (0.86 + 0.16 * striation), 0.12, 1.25);
-  float nextH = mix(carvedH, targetKnifeH, bladeMask * 0.55 * paintPresence);
-  nextH += edgeZone * 0.16 * paintPresence;
+  float carvedH = mix(currHeight.r, relaxedAdvH, carry * 0.82);
+  float paintPresence = smoothstep(0.02, 0.24, nextAlpha);
 
-  float nextMicro = mix(currHeight.g, 0.5 + 0.42 * striation, bladeMask * 0.75 * paintPresence);
-  float nextStir = clamp(max(currHeight.b, advHeight.b * 0.9) + bladeMask * 0.14 * paintPresence, 0.0, 1.0);
+  // Broad, smooth concave blade pass with a single gentle organic undulation
+  float bladeDish = 0.84 + 0.14 * clamp(perpNorm * perpNorm, 0.0, 1.0);
+  float broadWave = sin(perpNorm * 2.4 + fbm2(vUv * 5.2) * 2.0) * 0.045;
+  float targetKnifeH = clamp(carvedH * (bladeDish + broadWave), 0.16, 1.20);
+
+  // Thick glossy rolled paint lips pushed up along both lateral edges of the steel blade
+  float edgeBerm = exp(-pow((abs(perpNorm) - 0.88) / 0.24, 2.0)) * endFade;
+  float nextH = mix(carvedH, targetKnifeH, bladeMask * 0.48 * paintPresence);
+  nextH += edgeBerm * 0.20 * paintPresence;
+
+  float nextMicro = mix(currHeight.g, 0.5 + 0.16 * broadWave, bladeMask * 0.45 * paintPresence);
+  float nextStir = clamp(max(currHeight.b, advHeight.b * 0.92) + bladeMask * 0.16 * paintPresence, 0.0, 1.0);
   float nextWet = max(currHeight.a, bladeMask * paintPresence);
 
   outColor = vec4(smearedRgb, clamp(nextAlpha, 0.0, 1.0));
@@ -244,7 +298,7 @@ void main() {
   // Converge paint color smoothly to exact analytical Kubelka-Munk target color
   vec3 nextRgb = mix(c.rgb, uTargetColor, clamp(uBlendStep, 0.0, 1.0));
 
-  // Gently smooth sharp height spikes into a creamy blended puddle while retaining soft edges
+  // Gently smooth height spikes into a creamy blended puddle while retaining soft edges
   float hL = texture(uHeightTex, vUv - vec2(uTexelSize.x, 0.0)).r;
   float hR = texture(uHeightTex, vUv + vec2(uTexelSize.x, 0.0)).r;
   float hD = texture(uHeightTex, vUv - vec2(0.0, uTexelSize.y)).r;
@@ -252,10 +306,36 @@ void main() {
   float avgH = (h.r * 2.0 + hL + hR + hD + hU) / 6.0;
 
   float nextH = mix(h.r, avgH, uBlendStep * 0.45);
-  float nextMicro = mix(h.g, 0.5, uBlendStep * 0.65);
+  float nextMicro = mix(h.g, 0.5, uBlendStep * 0.72);
 
   outColor = vec4(nextRgb, c.a);
-  outHeight = vec4(nextH, nextMicro, 1.0, max(h.a, 0.85));
+  outHeight = vec4(nextH, nextMicro, 1.0, max(h.a, 0.88));
+}
+`;
+
+const DOWNSAMPLE_FRAG = `#version 300 es
+precision mediump float;
+
+in vec2 vUv;
+uniform sampler2D uColorTex;
+uniform vec2 uStep;
+
+out vec4 fragColor;
+
+void main() {
+  // 4-tap box filter for stable 32x32 color-homogeneity sampling
+  vec4 c0 = texture(uColorTex, clamp(vUv + vec2(-uStep.x, -uStep.y), 0.0, 1.0));
+  vec4 c1 = texture(uColorTex, clamp(vUv + vec2( uStep.x, -uStep.y), 0.0, 1.0));
+  vec4 c2 = texture(uColorTex, clamp(vUv + vec2(-uStep.x,  uStep.y), 0.0, 1.0));
+  vec4 c3 = texture(uColorTex, clamp(vUv + vec2( uStep.x,  uStep.y), 0.0, 1.0));
+
+  float aSum = c0.a + c1.a + c2.a + c3.a;
+  if (aSum < 0.01) {
+    fragColor = vec4(0.0);
+    return;
+  }
+  vec3 weightedRgb = (c0.rgb * c0.a + c1.rgb * c1.a + c2.rgb * c2.a + c3.rgb * c3.a) / aSum;
+  fragColor = vec4(weightedRgb, aSum * 0.25);
 }
 `;
 
@@ -285,12 +365,12 @@ vec3 linearToSrgb(vec3 c) {
 
 float heightAt(vec2 uv) {
   vec4 h = texture(uHeightTex, uv);
-  return h.r + (h.g - 0.5) * 0.22;
+  return h.r + (h.g - 0.5) * 0.10;
 }
 
 float neutralGrain(vec2 p) {
   float n = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-  return (n - 0.5) * 0.010; // Strictly achromatic luminance-only ceramic micro-grain
+  return (n - 0.5) * 0.008; // Strictly achromatic luminance-only ceramic micro-grain
 }
 
 vec4 shadePaintAt(vec2 uv) {
@@ -301,8 +381,8 @@ vec4 shadePaintAt(vec2 uv) {
     return vec4(0.0);
   }
 
-  // 3x3 Sobel normal reconstruction from impasto heightfield
-  vec2 t = uTexelSize * 1.15;
+  // Smooth 3x3 Sobel normal reconstruction for creamy curved specular ridges
+  vec2 t = uTexelSize * 1.45;
   float tl = heightAt(uv + vec2(-t.x,  t.y));
   float tc = heightAt(uv + vec2( 0.0,  t.y));
   float tr = heightAt(uv + vec2( t.x,  t.y));
@@ -315,24 +395,25 @@ vec4 shadePaintAt(vec2 uv) {
   float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
   float gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);
 
-  vec2 grad = vec2(gx, gy) * 2.4;
+  vec2 grad = vec2(gx, gy) * 2.15;
   vec3 N = normalize(vec3(-grad.x, -grad.y, 1.0));
 
   // STRICTLY NEUTRAL STUDIO LIGHTING (achromatic white key light, zero hue/chroma shift):
-  // Relative slope shading guarantees diffuseFactor == 1.0 and spec == 0.0 on flat puddles!
+  // Relative slope shading guarantees diffuseFactor == 1.0 and spec == 0.0 on flat puddles.
   const vec3 L = normalize(vec3(-0.38, 0.48, 0.79));
   const vec3 V = vec3(0.0, 0.0, 1.0);
   const vec3 H = normalize(L + V);
 
   float slopeDelta = dot(N, L) - L.z;
-  float diffuseFactor = clamp(1.0 + slopeDelta * 0.62, 0.72, 1.24);
+  float diffuseFactor = clamp(1.0 + slopeDelta * 0.54, 0.76, 1.22);
 
   float slopeMag = length(grad);
-  float slopeGate = smoothstep(0.02, 0.16, slopeMag);
-  float rawSpec = pow(max(dot(N, H), 0.0), 56.0);
-  float flatSpec = pow(H.z, 56.0);
+  float slopeGate = smoothstep(0.025, 0.18, slopeMag);
+  float ndh = max(dot(N, H), 0.0);
+  float tightSpec = max(0.0, pow(ndh, 52.0) - pow(H.z, 52.0));
+  float broadSheen = max(0.0, pow(ndh, 14.0) - pow(H.z, 14.0));
   float wet = clamp(h.a, 0.0, 1.0);
-  float spec = max(0.0, rawSpec - flatSpec) * slopeGate * (0.34 * wet);
+  float spec = (tightSpec * 0.38 + broadSheen * 0.09) * slopeGate * wet;
 
   // Subtle perimeter ambient occlusion along thick paint edges (identically 1.0 on flat interior)
   float avgAlpha = (
@@ -342,7 +423,7 @@ vec4 shadePaintAt(vec2 uv) {
     texture(uColorTex, uv + vec2( 0.0, t.y)).a
   ) * 0.25;
   float rim = clamp(c.a - avgAlpha, 0.0, 1.0);
-  float edgeAO = 1.0 - smoothstep(0.08, 0.45, rim) * 0.14;
+  float edgeAO = 1.0 - smoothstep(0.08, 0.45, rim) * 0.13;
 
   vec3 linBase = srgbToLinear(clamp(c.rgb, 0.0, 1.0));
   vec3 litLin = linBase * (diffuseFactor * edgeAO) + vec3(spec);
@@ -352,7 +433,6 @@ vec4 shadePaintAt(vec2 uv) {
 }
 
 void main() {
-  // Subtle achromatic ceramic/matte surface micro-texture
   float grain = neutralGrain(gl_FragCoord.xy);
   vec3 bg = clamp(uSurfaceColor + vec3(grain), 0.0, 1.0);
 
@@ -360,7 +440,6 @@ void main() {
     float p = clamp(uCutProgress, 0.0, 1.0);
     float slide = p * 0.55;
 
-    // Stationary left half
     if (vUv.x < 0.5) {
       vec4 paint = shadePaintAt(vUv);
       float shadowH = texture(uHeightTex, clamp(vUv + vec2(-0.005, 0.006), 0.0, 1.0)).r;
@@ -371,7 +450,6 @@ void main() {
       return;
     }
 
-    // Swept-away right half
     vec2 shiftedUv = vec2(vUv.x - slide, vUv.y - slide * 0.08);
     vec3 col = bg;
     if (shiftedUv.x >= 0.5 && shiftedUv.x <= 1.0 && shiftedUv.y >= 0.0 && shiftedUv.y <= 1.0) {
@@ -380,7 +458,6 @@ void main() {
       col = mix(bg, paint.rgb, paint.a * fade);
     }
 
-    // Crisp neutral metallic blade glint along the sweeping cut edge
     float bladeX = 0.5 + slide * 0.92;
     float bladeLine = exp(-pow((vUv.x - bladeX) / 0.006, 2.0)) * (1.0 - p);
     col = mix(col, vec3(0.95), bladeLine * 0.45);
@@ -405,6 +482,58 @@ interface PingPongBuffers {
   width: number;
   height: number;
   halfFloat: boolean;
+}
+
+interface DabUniforms {
+  colorTex: WebGLUniformLocation | null;
+  heightTex: WebGLUniformLocation | null;
+  center: WebGLUniformLocation | null;
+  radius: WebGLUniformLocation | null;
+  color: WebGLUniformLocation | null;
+  seed: WebGLUniformLocation | null;
+  aspect: WebGLUniformLocation | null;
+}
+
+interface StrokeUniforms {
+  colorTex: WebGLUniformLocation | null;
+  heightTex: WebGLUniformLocation | null;
+  p0: WebGLUniformLocation | null;
+  p1: WebGLUniformLocation | null;
+  bladeWidth: WebGLUniformLocation | null;
+  speed: WebGLUniformLocation | null;
+  targetColor: WebGLUniformLocation | null;
+  hasTarget: WebGLUniformLocation | null;
+  pullStrength: WebGLUniformLocation | null;
+  mixProgress: WebGLUniformLocation | null;
+  aspect: WebGLUniformLocation | null;
+  pressure: WebGLUniformLocation | null;
+  texelSize: WebGLUniformLocation | null;
+}
+
+interface TossUniforms {
+  colorTex: WebGLUniformLocation | null;
+  heightTex: WebGLUniformLocation | null;
+}
+
+interface FinishUniforms {
+  colorTex: WebGLUniformLocation | null;
+  heightTex: WebGLUniformLocation | null;
+  targetColor: WebGLUniformLocation | null;
+  blendStep: WebGLUniformLocation | null;
+  texelSize: WebGLUniformLocation | null;
+}
+
+interface DownsampleUniforms {
+  colorTex: WebGLUniformLocation | null;
+  step: WebGLUniformLocation | null;
+}
+
+interface DisplayUniforms {
+  colorTex: WebGLUniformLocation | null;
+  heightTex: WebGLUniformLocation | null;
+  surfaceColor: WebGLUniformLocation | null;
+  texelSize: WebGLUniformLocation | null;
+  cutProgress: WebGLUniformLocation | null;
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
@@ -468,8 +597,9 @@ function createSimTexture(
 }
 
 /**
- * High-craft WebGL2 impasto renderer using dual-field MRT ping-pong FBOs
- * (RGBA16F with automatic RGBA8 fallback) and strictly neutral studio lighting.
+ * High-craft WebGL2 impasto renderer using decoupled 512px MRT ping-pong FBOs,
+ * cached uniform locations (zero per-frame lookup stalls), smooth marbled ribbon
+ * advection, strictly neutral studio lighting, and a 32x32 homogeneity probe FBO.
  */
 export class WebGLSlabRenderer implements SlabRenderer {
   readonly backend = 'webgl2' as const;
@@ -485,10 +615,24 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private strokeProg: WebGLProgram | null = null;
   private tossCommitProg: WebGLProgram | null = null;
   private finishProg: WebGLProgram | null = null;
+  private downsampleProg: WebGLProgram | null = null;
   private displayProg: WebGLProgram | null = null;
+
+  private dabLoc: DabUniforms | null = null;
+  private strokeLoc: StrokeUniforms | null = null;
+  private tossLoc: TossUniforms | null = null;
+  private finishLoc: FinishUniforms | null = null;
+  private downsampleLoc: DownsampleUniforms | null = null;
+  private displayLoc: DisplayUniforms | null = null;
 
   private buffers: PingPongBuffers | null = null;
   private readIdx: 0 | 1 = 0;
+
+  private downsampleFbo: WebGLFramebuffer | null = null;
+  private downsampleTex: WebGLTexture | null = null;
+  private readonly downsamplePixels = new Uint8Array(
+    HOMOGENEITY_SAMPLE_SIZE * HOMOGENEITY_SAMPLE_SIZE * 4,
+  );
 
   private canvasW = 300;
   private canvasH = 300;
@@ -530,7 +674,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
       throw new Error('WebGL2 context unavailable');
     }
 
-    // Lock sRGB drawing buffer parity on wide-gamut (Display-P3) iPhone displays.
+    // Lock sRGB drawing buffer parity on wide-gamut (Display-P3) displays.
     if ('drawingBufferColorSpace' in gl) {
       try {
         (gl as WebGL2RenderingContext & { drawingBufferColorSpace: string }).drawingBufferColorSpace = 'srgb';
@@ -573,7 +717,87 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.strokeProg = linkProgram(gl, FULLSCREEN_VERT, STROKE_FRAG);
     this.tossCommitProg = linkProgram(gl, FULLSCREEN_VERT, TOSS_HALF_COMMIT_FRAG);
     this.finishProg = linkProgram(gl, FULLSCREEN_VERT, FINISH_BLEND_FRAG);
+    this.downsampleProg = linkProgram(gl, FULLSCREEN_VERT, DOWNSAMPLE_FRAG);
     this.displayProg = linkProgram(gl, FULLSCREEN_VERT, DISPLAY_FRAG);
+
+    this.dabLoc = {
+      colorTex: gl.getUniformLocation(this.dabProg, 'uColorTex'),
+      heightTex: gl.getUniformLocation(this.dabProg, 'uHeightTex'),
+      center: gl.getUniformLocation(this.dabProg, 'uCenter'),
+      radius: gl.getUniformLocation(this.dabProg, 'uRadius'),
+      color: gl.getUniformLocation(this.dabProg, 'uColor'),
+      seed: gl.getUniformLocation(this.dabProg, 'uSeed'),
+      aspect: gl.getUniformLocation(this.dabProg, 'uAspect'),
+    };
+
+    this.strokeLoc = {
+      colorTex: gl.getUniformLocation(this.strokeProg, 'uColorTex'),
+      heightTex: gl.getUniformLocation(this.strokeProg, 'uHeightTex'),
+      p0: gl.getUniformLocation(this.strokeProg, 'uP0'),
+      p1: gl.getUniformLocation(this.strokeProg, 'uP1'),
+      bladeWidth: gl.getUniformLocation(this.strokeProg, 'uBladeWidth'),
+      speed: gl.getUniformLocation(this.strokeProg, 'uSpeed'),
+      targetColor: gl.getUniformLocation(this.strokeProg, 'uTargetColor'),
+      hasTarget: gl.getUniformLocation(this.strokeProg, 'uHasTarget'),
+      pullStrength: gl.getUniformLocation(this.strokeProg, 'uPullStrength'),
+      mixProgress: gl.getUniformLocation(this.strokeProg, 'uMixProgress'),
+      aspect: gl.getUniformLocation(this.strokeProg, 'uAspect'),
+      pressure: gl.getUniformLocation(this.strokeProg, 'uPressure'),
+      texelSize: gl.getUniformLocation(this.strokeProg, 'uTexelSize'),
+    };
+
+    this.tossLoc = {
+      colorTex: gl.getUniformLocation(this.tossCommitProg, 'uColorTex'),
+      heightTex: gl.getUniformLocation(this.tossCommitProg, 'uHeightTex'),
+    };
+
+    this.finishLoc = {
+      colorTex: gl.getUniformLocation(this.finishProg, 'uColorTex'),
+      heightTex: gl.getUniformLocation(this.finishProg, 'uHeightTex'),
+      targetColor: gl.getUniformLocation(this.finishProg, 'uTargetColor'),
+      blendStep: gl.getUniformLocation(this.finishProg, 'uBlendStep'),
+      texelSize: gl.getUniformLocation(this.finishProg, 'uTexelSize'),
+    };
+
+    this.downsampleLoc = {
+      colorTex: gl.getUniformLocation(this.downsampleProg, 'uColorTex'),
+      step: gl.getUniformLocation(this.downsampleProg, 'uStep'),
+    };
+
+    this.displayLoc = {
+      colorTex: gl.getUniformLocation(this.displayProg, 'uColorTex'),
+      heightTex: gl.getUniformLocation(this.displayProg, 'uHeightTex'),
+      surfaceColor: gl.getUniformLocation(this.displayProg, 'uSurfaceColor'),
+      texelSize: gl.getUniformLocation(this.displayProg, 'uTexelSize'),
+      cutProgress: gl.getUniformLocation(this.displayProg, 'uCutProgress'),
+    };
+
+    // Allocate tiny 32x32 RGBA8 FBO once for throttled homogeneity checks
+    this.downsampleTex = createSimTexture(
+      gl,
+      HOMOGENEITY_SAMPLE_SIZE,
+      HOMOGENEITY_SAMPLE_SIZE,
+      false,
+      true,
+    );
+    this.downsampleFbo = gl.createFramebuffer();
+    if (this.downsampleFbo && this.downsampleTex) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.downsampleFbo);
+      gl.framebufferTexture2D(
+        gl.FRAMEBUFFER,
+        gl.COLOR_ATTACHMENT0,
+        gl.TEXTURE_2D,
+        this.downsampleTex,
+        0,
+      );
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteFramebuffer(this.downsampleFbo);
+        gl.deleteTexture(this.downsampleTex);
+        this.downsampleFbo = null;
+        this.downsampleTex = null;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
   }
 
   private disposeBuffers(): void {
@@ -651,7 +875,8 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
     const prev = this.buffers;
     let next: PingPongBuffers | null = null;
-    if (this.supportsHalfFloatFbo) {
+    // Only use RGBA16F when linear filtering is supported; otherwise RGBA8 linear looks far creamier
+    if (this.supportsHalfFloatFbo && this.supportsHalfFloatLinear) {
       next = this.tryCreateBuffers(simW, simH, true);
     }
     if (!next) {
@@ -661,17 +886,14 @@ export class WebGLSlabRenderer implements SlabRenderer {
       throw new Error('Failed to create complete WebGL2 ping-pong FBOs');
     }
 
-    // Initialize new buffers cleanly to empty slab (height.g = 0.5 neutral micro-ridge)
     this.buffers = next;
     const prevReadIdx = this.readIdx;
     this.readIdx = 0;
     this.clearSimBuffers();
 
-    // Preserve active paint & impasto heightfield across viewport resizes (e.g. iOS Safari URL bar)
     if (prev) {
       const gl = this.gl;
-      const filter =
-        prev.halfFloat && !this.supportsHalfFloatLinear ? gl.NEAREST : gl.LINEAR;
+      const filter = prev.halfFloat && !this.supportsHalfFloatLinear ? gl.NEAREST : gl.LINEAR;
 
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prev.fbo[prevReadIdx]);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, next.fbo[0]);
@@ -703,13 +925,18 @@ export class WebGLSlabRenderer implements SlabRenderer {
     for (let i = 0; i < 2; i++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.buffers.fbo[i]);
       gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
-      gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
-      gl.clearBufferfv(gl.COLOR, 1, [0, 0.5, 0, 0]);
+      gl.clearBufferfv(gl.COLOR, 0, CLEAR_COLOR_ZERO);
+      gl.clearBufferfv(gl.COLOR, 1, CLEAR_HEIGHT_NEUTRAL);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  private runSimPass(prog: WebGLProgram | null, setUniforms: (gl: WebGL2RenderingContext, p: WebGLProgram) => void): void {
+  private runSimPass(
+    prog: WebGLProgram | null,
+    colorTexLoc: WebGLUniformLocation | null,
+    heightTexLoc: WebGLUniformLocation | null,
+    setUniforms: (gl: WebGL2RenderingContext) => void,
+  ): void {
     if (!prog || !this.buffers || this.contextLost || this.destroyed) return;
     const gl = this.gl;
     const writeIdx: 0 | 1 = this.readIdx === 0 ? 1 : 0;
@@ -721,13 +948,13 @@ export class WebGLSlabRenderer implements SlabRenderer {
     gl.useProgram(prog);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.buffers.colorTex[this.readIdx]);
-    gl.uniform1i(gl.getUniformLocation(prog, 'uColorTex'), 0);
+    gl.uniform1i(colorTexLoc, 0);
 
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.buffers.heightTex[this.readIdx]);
-    gl.uniform1i(gl.getUniformLocation(prog, 'uHeightTex'), 1);
+    gl.uniform1i(heightTexLoc, 1);
 
-    setUniforms(gl, prog);
+    setUniforms(gl);
 
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -763,50 +990,54 @@ export class WebGLSlabRenderer implements SlabRenderer {
   }
 
   dropDab(dab: DabPlacement): void {
+    const loc = this.dabLoc;
+    if (!loc) return;
     const aspect = this.canvasW / Math.max(1, this.canvasH);
     const glY = 1 - dab.y;
     const rNorm = dab.radius * (this.canvasW >= this.canvasH ? 1 : aspect);
 
-    this.runSimPass(this.dabProg, (gl, p) => {
-      gl.uniform2f(gl.getUniformLocation(p, 'uCenter'), dab.x, glY);
-      gl.uniform1f(gl.getUniformLocation(p, 'uRadius'), Math.max(0.02, rNorm));
-      gl.uniform3f(
-        gl.getUniformLocation(p, 'uColor'),
-        dab.rgb[0] / 255,
-        dab.rgb[1] / 255,
-        dab.rgb[2] / 255,
-      );
-      gl.uniform1f(gl.getUniformLocation(p, 'uSeed'), dab.seed);
-      gl.uniform1f(gl.getUniformLocation(p, 'uAspect'), aspect);
+    this.runSimPass(this.dabProg, loc.colorTex, loc.heightTex, (gl) => {
+      gl.uniform2f(loc.center, dab.x, glY);
+      gl.uniform1f(loc.radius, Math.max(0.02, rNorm));
+      gl.uniform3f(loc.color, dab.rgb[0] / 255, dab.rgb[1] / 255, dab.rgb[2] / 255);
+      gl.uniform1f(loc.seed, dab.seed);
+      gl.uniform1f(loc.aspect, aspect);
     });
   }
 
   strokeKnife(params: KnifeStrokeParams): void {
+    const loc = this.strokeLoc;
+    if (!loc || !this.buffers) return;
     const aspect = this.canvasW / Math.max(1, this.canvasH);
     const y0Gl = 1 - params.y0;
     const y1Gl = 1 - params.y1;
     const bladeNorm = params.bladeWidth * (this.canvasW >= this.canvasH ? 1 : aspect);
+    const pressure = params.pressure ?? 1.0;
+    const texelX = 1 / this.buffers.width;
+    const texelY = 1 / this.buffers.height;
 
-    this.runSimPass(this.strokeProg, (gl, p) => {
-      gl.uniform2f(gl.getUniformLocation(p, 'uP0'), params.x0, y0Gl);
-      gl.uniform2f(gl.getUniformLocation(p, 'uP1'), params.x1, y1Gl);
-      gl.uniform1f(gl.getUniformLocation(p, 'uBladeWidth'), Math.max(0.02, bladeNorm));
-      gl.uniform1f(gl.getUniformLocation(p, 'uSpeed'), params.speed);
+    this.runSimPass(this.strokeProg, loc.colorTex, loc.heightTex, (gl) => {
+      gl.uniform2f(loc.p0, params.x0, y0Gl);
+      gl.uniform2f(loc.p1, params.x1, y1Gl);
+      gl.uniform1f(loc.bladeWidth, Math.max(0.02, bladeNorm));
+      gl.uniform1f(loc.speed, params.speed);
       if (params.targetRgb) {
         gl.uniform3f(
-          gl.getUniformLocation(p, 'uTargetColor'),
+          loc.targetColor,
           params.targetRgb[0] / 255,
           params.targetRgb[1] / 255,
           params.targetRgb[2] / 255,
         );
-        gl.uniform1f(gl.getUniformLocation(p, 'uHasTarget'), 1.0);
+        gl.uniform1f(loc.hasTarget, 1.0);
       } else {
-        gl.uniform3f(gl.getUniformLocation(p, 'uTargetColor'), 0, 0, 0);
-        gl.uniform1f(gl.getUniformLocation(p, 'uHasTarget'), 0.0);
+        gl.uniform3f(loc.targetColor, 0, 0, 0);
+        gl.uniform1f(loc.hasTarget, 0.0);
       }
-      gl.uniform1f(gl.getUniformLocation(p, 'uPullStrength'), params.pullStrength);
-      gl.uniform1f(gl.getUniformLocation(p, 'uMixProgress'), params.mixProgress);
-      gl.uniform1f(gl.getUniformLocation(p, 'uAspect'), aspect);
+      gl.uniform1f(loc.pullStrength, params.pullStrength);
+      gl.uniform1f(loc.mixProgress, params.mixProgress);
+      gl.uniform1f(loc.aspect, aspect);
+      gl.uniform1f(loc.pressure, pressure);
+      gl.uniform2f(loc.texelSize, texelX, texelY);
     });
   }
 
@@ -814,28 +1045,71 @@ export class WebGLSlabRenderer implements SlabRenderer {
     const clamped = Math.max(0, Math.min(1, cutProgress));
     this.activeCutProgress = commit ? -1 : clamped;
 
-    if (commit) {
-      this.runSimPass(this.tossCommitProg, () => {
-        // Uniforms uColorTex and uHeightTex are bound by runSimPass.
-      });
+    if (commit && this.tossLoc) {
+      this.runSimPass(
+        this.tossCommitProg,
+        this.tossLoc.colorTex,
+        this.tossLoc.heightTex,
+        () => {},
+      );
     }
   }
 
   applyFinishBlend(targetRgb: ReadonlyRgbTuple, blendStep: number): void {
-    if (!this.buffers) return;
+    const loc = this.finishLoc;
+    if (!loc || !this.buffers) return;
     const texelX = 1 / this.buffers.width;
     const texelY = 1 / this.buffers.height;
 
-    this.runSimPass(this.finishProg, (gl, p) => {
-      gl.uniform3f(
-        gl.getUniformLocation(p, 'uTargetColor'),
-        targetRgb[0] / 255,
-        targetRgb[1] / 255,
-        targetRgb[2] / 255,
-      );
-      gl.uniform1f(gl.getUniformLocation(p, 'uBlendStep'), blendStep);
-      gl.uniform2f(gl.getUniformLocation(p, 'uTexelSize'), texelX, texelY);
+    this.runSimPass(this.finishProg, loc.colorTex, loc.heightTex, (gl) => {
+      gl.uniform3f(loc.targetColor, targetRgb[0] / 255, targetRgb[1] / 255, targetRgb[2] / 255);
+      gl.uniform1f(loc.blendStep, blendStep);
+      gl.uniform2f(loc.texelSize, texelX, texelY);
     });
+  }
+
+  sampleColorHomogeneity(): ColorHomogeneityStats | null {
+    if (
+      !this.downsampleFbo ||
+      !this.downsampleProg ||
+      !this.downsampleLoc ||
+      !this.buffers ||
+      this.contextLost ||
+      this.destroyed
+    ) {
+      return null;
+    }
+
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.downsampleFbo);
+    gl.viewport(0, 0, HOMOGENEITY_SAMPLE_SIZE, HOMOGENEITY_SAMPLE_SIZE);
+    gl.useProgram(this.downsampleProg);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.buffers.colorTex[this.readIdx]);
+    gl.uniform1i(this.downsampleLoc.colorTex, 0);
+    gl.uniform2f(
+      this.downsampleLoc.step,
+      0.25 / HOMOGENEITY_SAMPLE_SIZE,
+      0.25 / HOMOGENEITY_SAMPLE_SIZE,
+    );
+
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+
+    gl.readPixels(
+      0,
+      0,
+      HOMOGENEITY_SAMPLE_SIZE,
+      HOMOGENEITY_SAMPLE_SIZE,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      this.downsamplePixels,
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    return computeHomogeneityFromRgba(this.downsamplePixels, 160);
   }
 
   clear(): void {
@@ -844,7 +1118,8 @@ export class WebGLSlabRenderer implements SlabRenderer {
   }
 
   render(): void {
-    if (!this.displayProg || !this.buffers || this.contextLost || this.destroyed) return;
+    const loc = this.displayLoc;
+    if (!this.displayProg || !loc || !this.buffers || this.contextLost || this.destroyed) return;
     const gl = this.gl;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -853,27 +1128,15 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.buffers.colorTex[this.readIdx]);
-    gl.uniform1i(gl.getUniformLocation(this.displayProg, 'uColorTex'), 0);
+    gl.uniform1i(loc.colorTex, 0);
 
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.buffers.heightTex[this.readIdx]);
-    gl.uniform1i(gl.getUniformLocation(this.displayProg, 'uHeightTex'), 1);
+    gl.uniform1i(loc.heightTex, 1);
 
-    gl.uniform3f(
-      gl.getUniformLocation(this.displayProg, 'uSurfaceColor'),
-      this.surfaceNorm[0],
-      this.surfaceNorm[1],
-      this.surfaceNorm[2],
-    );
-    gl.uniform2f(
-      gl.getUniformLocation(this.displayProg, 'uTexelSize'),
-      1 / this.buffers.width,
-      1 / this.buffers.height,
-    );
-    gl.uniform1f(
-      gl.getUniformLocation(this.displayProg, 'uCutProgress'),
-      this.activeCutProgress,
-    );
+    gl.uniform3f(loc.surfaceColor, this.surfaceNorm[0], this.surfaceNorm[1], this.surfaceNorm[2]);
+    gl.uniform2f(loc.texelSize, 1 / this.buffers.width, 1 / this.buffers.height);
+    gl.uniform1f(loc.cutProgress, this.activeCutProgress);
 
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -891,21 +1154,32 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
     const gl = this.gl;
     this.disposeBuffers();
+    if (this.downsampleFbo) gl.deleteFramebuffer(this.downsampleFbo);
+    if (this.downsampleTex) gl.deleteTexture(this.downsampleTex);
     if (this.dabProg) gl.deleteProgram(this.dabProg);
     if (this.strokeProg) gl.deleteProgram(this.strokeProg);
     if (this.tossCommitProg) gl.deleteProgram(this.tossCommitProg);
     if (this.finishProg) gl.deleteProgram(this.finishProg);
+    if (this.downsampleProg) gl.deleteProgram(this.downsampleProg);
     if (this.displayProg) gl.deleteProgram(this.displayProg);
     if (this.vao) gl.deleteVertexArray(this.vao);
 
+    this.downsampleFbo = null;
+    this.downsampleTex = null;
     this.dabProg = null;
     this.strokeProg = null;
     this.tossCommitProg = null;
     this.finishProg = null;
+    this.downsampleProg = null;
     this.displayProg = null;
+    this.dabLoc = null;
+    this.strokeLoc = null;
+    this.tossLoc = null;
+    this.finishLoc = null;
+    this.downsampleLoc = null;
+    this.displayLoc = null;
     this.vao = null;
 
-    // Explicitly release WebGL context memory on iOS Safari.
     if (!gl.isContextLost()) {
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
