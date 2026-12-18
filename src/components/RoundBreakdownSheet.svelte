@@ -19,6 +19,7 @@
     renderShareCardPng,
     type RenderedShareCard,
     type ShareCardInput,
+    type ShareCardTheme,
   } from '../lib/shareCard';
   import { audioBridge } from '../lib/audioBridge';
 
@@ -32,6 +33,7 @@
     optimal: SolverResult;
     newlyUnlockedSwatch: boolean;
     playerName: string;
+    theme?: ShareCardTheme;
     returnFocusTo?: HTMLElement | null;
     onWatchOptimal: () => void;
     onPlayNext: () => void;
@@ -50,6 +52,7 @@
     optimal,
     newlyUnlockedSwatch,
     playerName,
+    theme = 'light',
     returnFocusTo = null,
     onWatchOptimal,
     onPlayNext,
@@ -151,6 +154,7 @@
     shareUrl,
     mixAmounts,
     quip: coaching.summary,
+    theme,
   });
 
   const challengeDelta = $derived(
@@ -799,7 +803,7 @@
         <button
           type="button"
           class="tactile-btn h-10 min-w-0 whitespace-nowrap rounded-full px-2 text-[12.5px]"
-          aria-label="Share Polaroid match card"
+          aria-label="Share Studio match card"
           onclick={handleShareCard}
         >
           <svg
@@ -816,7 +820,7 @@
             <circle cx="8.5" cy="8.5" r="1.5" />
             <path d="m21 15-5-5L5 21" />
           </svg>
-          <span class="truncate">{cardLoading ? 'Card…' : 'Polaroid'}</span>
+          <span class="truncate">{cardLoading ? 'Card…' : 'Share Card'}</span>
         </button>
 
         <button
@@ -896,9 +900,9 @@
   </div>
 </div>
 
-<!-- In-Modal Visual Polaroid Fallback ("Press & hold to save") -->
+<!-- In-Modal Visual Share Card Fallback ("Press & hold to save") -->
 {#if showCardModal && renderedCard}
-  <div class="fixed inset-0 z-[60] flex items-center justify-center p-4">
+  <div class="fixed inset-0 z-[60] flex items-center justify-center p-3">
     <button
       type="button"
       aria-label="Close share card"
@@ -909,10 +913,10 @@
       role="dialog"
       aria-modal="true"
       aria-label="Save Visual Share Card"
-      class="tactile-card relative z-10 flex max-h-[92dvh] w-full max-w-[388px] flex-col items-center rounded-[24px] p-3.5"
+      class="tactile-card relative z-10 flex max-h-[92dvh] w-full max-w-[440px] flex-col items-center rounded-[24px] p-3.5"
     >
       <div class="mb-2.5 flex w-full items-center justify-between px-0.5">
-        <span class="font-display text-sm font-extrabold">Polaroid Share Card</span>
+        <span class="font-display text-sm font-extrabold">Studio Share Card</span>
         <button
           type="button"
           class="tactile-btn hit-target-44 h-8 w-8 rounded-full p-0 text-xs"
@@ -924,9 +928,9 @@
       </div>
       <img
         src={renderedCard.dataUrl}
-        alt="Splotch match card for {target.colorName}"
-        class="max-h-[66dvh] w-full max-w-[356px] rounded-[14px] object-contain shadow-[0_14px_34px_rgba(24,20,16,0.22)]"
-        style="border: 1px solid rgba(28, 25, 23, 0.1); user-select: auto; -webkit-user-select: auto; -webkit-touch-callout: default;"
+        alt="Splotch specimen card for {target.colorName}"
+        class="aspect-[5/3] w-full rounded-[10px] object-contain shadow-[0_14px_34px_rgba(24,20,16,0.22)]"
+        style="border: 1px solid var(--studio-hairline); user-select: auto; -webkit-user-select: auto; -webkit-touch-callout: default;"
       />
       <p class="mt-2.5 text-center font-meta text-xs font-semibold opacity-75">
         Press &amp; hold image to save to Photos

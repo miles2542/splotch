@@ -9,6 +9,8 @@ import {
 } from '../engine/color';
 import { countActivePigmentBeads, getTodayDateKey, type ActiveTarget } from './gameState';
 
+export type ShareCardTheme = 'light' | 'dark' | 'dim';
+
 export interface ShareCardInput {
   readonly target: ActiveTarget;
   readonly mixHex: string;
@@ -19,10 +21,12 @@ export interface ShareCardInput {
   /** Per-dab score progression (0..100) for spoiler-free closeness arc. */
   readonly closenessArc: readonly number[];
   readonly shareUrl: string;
-  /** Optional player pigment recipe for the collectible Polaroid recipe strip. */
+  /** Optional player pigment recipe for the specimen DNA bar and formula line. */
   readonly mixAmounts?: Readonly<PigmentAmounts>;
-  /** Optional painter-voiced coaching quip rendered on the Polaroid. */
+  /** Optional painter-voiced coaching quip rendered on the specimen print. */
   readonly quip?: string | null;
+  /** Active studio theme controlling archival paper stock and ink palette. */
+  readonly theme?: ShareCardTheme;
 }
 
 export interface RenderedShareCard {
@@ -31,13 +35,10 @@ export interface RenderedShareCard {
   readonly blob: Blob | null;
 }
 
-export const SHARE_CARD_WIDTH = 1080;
-export const SHARE_CARD_HEIGHT = 1350;
-
-const PAPER_BG_HEX = '#F7F4ED';
-const INK_PRIMARY = '#1C1917';
-const INK_SECONDARY = '#292524';
-const INK_MUTED = '#78716C';
+export const SHARE_CARD_WIDTH = 1500;
+export const SHARE_CARD_HEIGHT = 900;
+export const SHARE_CARD_TARGET_LABEL = 'TARGET';
+export const SHARE_CARD_PLAYER_LABEL = 'MINE';
 
 const SHORT_PIGMENT_NAMES: Readonly<Record<PigmentId, string>> = {
   titanium_white: 'White',
@@ -72,17 +73,87 @@ export interface RecipeStripItem {
   readonly label: string;
 }
 
-export interface ContrastPillTheme {
-  readonly fill: string;
-  readonly border: string;
-  readonly text: string;
-  readonly mode: 'light-on-dark' | 'dark-on-light';
+export interface ShareCardPalette {
+  readonly isDark: boolean;
+  readonly paperHex: string;
+  readonly inkPrimary: string;
+  readonly inkSecondary: string;
+  readonly inkMuted: string;
+  readonly hairline: string;
+  readonly swatchBorder: string;
+  readonly tabFill: string;
+  readonly tabLabelInk: string;
+  readonly tabHexInk: string;
+  readonly tabBorder: string;
+  readonly dnaBorder: string;
+  readonly dotShadow: string;
+  readonly dotRim: string;
 }
 
 export interface StudioStampMeta {
   readonly label: string;
   readonly ink: string;
-  readonly fill: string;
+}
+
+export function getShareCardPalette(theme: ShareCardTheme = 'light'): ShareCardPalette {
+  if (theme === 'dark' || theme === 'dim') {
+    return {
+      isDark: true,
+      paperHex: '#22201E',
+      inkPrimary: '#F2EFE9',
+      inkSecondary: '#D6D1C9',
+      inkMuted: '#A69F96',
+      hairline: 'rgba(242, 239, 233, 0.14)',
+      swatchBorder: 'rgba(242, 239, 233, 0.18)',
+      tabFill: '#262422',
+      tabLabelInk: '#A69F96',
+      tabHexInk: '#F2EFE9',
+      tabBorder: 'rgba(242, 239, 233, 0.26)',
+      dnaBorder: 'rgba(242, 239, 233, 0.22)',
+      dotShadow: 'rgba(0, 0, 0, 0.36)',
+      dotRim: 'rgba(242, 239, 233, 0.26)',
+    };
+  }
+  return {
+    isDark: false,
+    paperHex: '#F6F3EC',
+    inkPrimary: '#1C1917',
+    inkSecondary: '#3C3732',
+    inkMuted: '#6E675F',
+    hairline: 'rgba(28, 25, 23, 0.14)',
+    swatchBorder: 'rgba(28, 25, 23, 0.16)',
+    tabFill: '#F8F6F1',
+    tabLabelInk: '#6E675F',
+    tabHexInk: '#1C1917',
+    tabBorder: 'rgba(28, 25, 23, 0.24)',
+    dnaBorder: 'rgba(28, 25, 23, 0.18)',
+    dotShadow: 'rgba(28, 25, 23, 0.16)',
+    dotRim: 'rgba(28, 25, 23, 0.24)',
+  };
+}
+
+export function getStudioStampMeta(
+  score: number,
+  deltaE: number,
+  theme: ShareCardTheme = 'light',
+): StudioStampMeta {
+  const isDark = theme === 'dark' || theme === 'dim';
+  if (score >= 99.5 || deltaE <= 0.5) {
+    return { label: 'PERFECT', ink: isDark ? '#5EC295' : '#2D6A4F' };
+  }
+  if (score >= 97.5 || deltaE <= 1.0) {
+    return { label: 'MASTER EYE', ink: isDark ? '#5EC295' : '#2D6A4F' };
+  }
+  if (score >= 94.0 || deltaE <= 2.0) {
+    return { label: 'EXCELLENT', ink: isDark ? '#EB6B54' : '#B83B28' };
+  }
+  if (score >= 86.0 || deltaE <= 3.5) {
+    return { label: 'GREAT EYE', ink: isDark ? '#EB6B54' : '#B83B28' };
+  }
+  if (score >= 70.0) {
+    return { label: 'CLOSE', ink: isDark ? '#E0A458' : '#9A6324' };
+  }
+  return { label: 'WARM UP', ink: isDark ? '#B5AEA6' : '#57534E' };
 }
 
 export function buildRecipeStripItems(
@@ -103,85 +174,6 @@ export function buildRecipeStripItems(
   });
 }
 
-function parseHexRgb(hex: string): [number, number, number] {
-  const clean = hex.trim().replace(/^#/, '');
-  const full =
-    clean.length === 3
-      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
-      : clean;
-  if (!/^[0-9a-fA-F]{6}$/.test(full)) return [120, 113, 108];
-  return [
-    parseInt(full.slice(0, 2), 16),
-    parseInt(full.slice(2, 4), 16),
-    parseInt(full.slice(4, 6), 16),
-  ];
-}
-
-export function getRelativeLuminance(hex: string): number {
-  const [r8, g8, b8] = parseHexRgb(hex);
-  const toLin = (c: number) => {
-    const s = c / 255;
-    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * toLin(r8) + 0.7152 * toLin(g8) + 0.0722 * toLin(b8);
-}
-
-/**
- * Picks high-contrast frosted glass pill styling based on the underlying swatch's
- * WCAG relative luminance so both deep pigments (#5C3E28) and airy pastels stay razor-sharp.
- */
-export function getContrastPillTheme(hex: string): ContrastPillTheme {
-  const lum = getRelativeLuminance(hex);
-  if (lum < 0.42) {
-    return {
-      fill: 'rgba(18, 16, 14, 0.46)',
-      border: 'rgba(255, 252, 245, 0.24)',
-      text: '#FAF8F4',
-      mode: 'light-on-dark',
-    };
-  }
-  return {
-    fill: 'rgba(250, 247, 241, 0.86)',
-    border: 'rgba(28, 25, 23, 0.16)',
-    text: '#1C1917',
-    mode: 'dark-on-light',
-  };
-}
-
-/**
- * Ensures the quip vertical accent bar stays clearly visible against warm archival paper (#F7F4ED)
- * even when the player's mixed color is very pale or near-white.
- */
-export function clampAccentColorForPaper(hex: string): string {
-  const lum = getRelativeLuminance(hex);
-  if (lum <= 0.62) return hex.toUpperCase();
-  const [r, g, b] = parseHexRgb(hex);
-  const factor = 0.62;
-  const nr = Math.round(r * factor + 87 * (1 - factor));
-  const ng = Math.round(g * factor + 83 * (1 - factor));
-  const nb = Math.round(b * factor + 78 * (1 - factor));
-  return `#${[nr, ng, nb].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
-}
-
-export function getStudioStampMeta(score: number, deltaE: number): StudioStampMeta {
-  if (score >= 99.5 || deltaE <= 0.5) {
-    return { label: 'PERFECT', ink: '#1F5E3B', fill: 'rgba(31, 94, 59, 0.08)' };
-  }
-  if (score >= 97.5 || deltaE <= 1.0) {
-    return { label: 'MASTER EYE', ink: '#1F5E3B', fill: 'rgba(31, 94, 59, 0.08)' };
-  }
-  if (score >= 94.0 || deltaE <= 2.0) {
-    return { label: 'EXCELLENT', ink: '#B84426', fill: 'rgba(184, 68, 38, 0.07)' };
-  }
-  if (score >= 86.0 || deltaE <= 3.5) {
-    return { label: 'GREAT EYE', ink: '#B84426', fill: 'rgba(184, 68, 38, 0.07)' };
-  }
-  if (score >= 70.0) {
-    return { label: 'CLOSE MATCH', ink: '#9A6216', fill: 'rgba(154, 98, 22, 0.08)' };
-  }
-  return { label: 'WARMING UP', ink: '#44403C', fill: 'rgba(68, 64, 60, 0.06)' };
-}
-
 function scoreToArcEmoji(score: number): string {
   if (score >= 94) return '🟢';
   if (score >= 82) return '🟡';
@@ -189,28 +181,28 @@ function scoreToArcEmoji(score: number): string {
   return '🔴';
 }
 
-function formatDateTag(dateKey?: string): string {
+function formatDateTagUpper(dateKey?: string): string {
   const key = dateKey ?? getTodayDateKey();
   const [y, m, d] = key.split('-').map(Number);
-  if (!y || !m || !d) return key;
+  if (!y || !m || !d) return key.toUpperCase();
   const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
+    'JAN',
+    'FEB',
+    'MAR',
+    'APR',
+    'MAY',
+    'JUN',
+    'JUL',
+    'AUG',
+    'SEP',
+    'OCT',
+    'NOV',
+    'DEC',
   ];
   return `${months[(m - 1) % 12]} ${d}, ${y}`;
 }
 
-function formatMastheadTag(target: ActiveTarget): string {
+function formatColophonModeTag(target: ActiveTarget): string {
   if (target.mode === 'daily' && target.dailyNumber) {
     return `DAILY #${target.dailyNumber}`;
   }
@@ -322,30 +314,41 @@ function drawRoundedRect(
   drawRoundedRectRadii(ctx, x, y, w, h, [r, r, r, r]);
 }
 
-function drawCottonPaperGrain(
+function drawArchivalPaperGrain(
   ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
   w: number,
   h: number,
+  isDark: boolean,
   seed: number,
 ): void {
-  let s = seed >>> 0 || 1337;
+  let s = seed >>> 0 || 1777;
   const nextRand = () => {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
     return s / 0xffffffff;
   };
 
   ctx.save();
-  for (let i = 0; i < 1600; i++) {
-    const px = x + nextRand() * w;
-    const py = y + nextRand() * h;
-    const warmDark = nextRand() > 0.44;
-    const alpha = warmDark ? 0.012 + nextRand() * 0.018 : 0.016 + nextRand() * 0.02;
-    const size = 1 + nextRand() * 1.6;
-    ctx.fillStyle = warmDark
-      ? `rgba(74, 62, 50, ${alpha.toFixed(3)})`
-      : `rgba(255, 252, 245, ${alpha.toFixed(3)})`;
+  for (let i = 0; i < 1800; i++) {
+    const px = nextRand() * w;
+    const py = nextRand() * h;
+    const warmTone = nextRand() > 0.45;
+    const alpha = isDark
+      ? warmTone
+        ? 0.014 + nextRand() * 0.016
+        : 0.018 + nextRand() * 0.02
+      : warmTone
+        ? 0.012 + nextRand() * 0.016
+        : 0.015 + nextRand() * 0.018;
+    const size = 1 + nextRand() * 1.5;
+    if (isDark) {
+      ctx.fillStyle = warmTone
+        ? `rgba(242, 239, 233, ${alpha.toFixed(3)})`
+        : `rgba(8, 7, 6, ${alpha.toFixed(3)})`;
+    } else {
+      ctx.fillStyle = warmTone
+        ? `rgba(74, 62, 50, ${alpha.toFixed(3)})`
+        : `rgba(255, 252, 245, ${alpha.toFixed(3)})`;
+    }
     ctx.fillRect(px, py, size, size);
   }
   ctx.restore();
@@ -390,21 +393,19 @@ function drawGlossyPaintDot(
   cy: number,
   radius: number,
   hex: string,
+  palette: ShareCardPalette,
 ): void {
   ctx.save();
-  // Soft contact shadow
   ctx.beginPath();
-  ctx.arc(cx, cy + 1.4, radius, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(28, 25, 23, 0.16)';
+  ctx.arc(cx, cy + 1.2, radius, 0, Math.PI * 2);
+  ctx.fillStyle = palette.dotShadow;
   ctx.fill();
 
-  // Pigment body
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.fillStyle = hex;
   ctx.fill();
 
-  // Studio specular highlight
   const spec = ctx.createRadialGradient(
     cx - radius * 0.34,
     cy - radius * 0.36,
@@ -420,51 +421,201 @@ function drawGlossyPaintDot(
   ctx.fillStyle = spec;
   ctx.fill();
 
-  // Crisp studio rim
-  ctx.lineWidth = 1.4;
-  ctx.strokeStyle = 'rgba(28, 25, 23, 0.24)';
+  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = palette.dotRim;
   ctx.stroke();
   ctx.restore();
 }
 
-function drawContrastCornerPill(
+function drawMuseumCornerTab(
   ctx: CanvasRenderingContext2D,
   label: string,
+  hexText: string,
   anchorX: number,
   y: number,
   align: 'left' | 'right',
-  theme: ContrastPillTheme,
-  font: string,
-  pillH: number,
-  padX: number,
+  palette: ShareCardPalette,
 ): void {
   ctx.save();
-  ctx.font = font;
-  const tw = ctx.measureText(label).width;
-  const bw = Math.ceil(tw + padX * 2);
-  const bx = align === 'left' ? anchorX : anchorX - bw;
+  const labelFont = '700 13px "Plus Jakarta Sans", system-ui, sans-serif';
+  const hexFont = '700 16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  const padX = 14;
+  const gap = 10;
+  const tabH = 38;
 
-  ctx.fillStyle = theme.fill;
-  drawRoundedRect(ctx, bx, y, bw, pillH, pillH / 2);
+  ctx.font = labelFont;
+  const labelW = ctx.measureText(label).width;
+  ctx.font = hexFont;
+  const hexW = ctx.measureText(hexText).width;
+  const tabW = Math.ceil(padX * 2 + labelW + gap + hexW);
+  const bx = align === 'left' ? anchorX : anchorX - tabW;
+
+  ctx.fillStyle = palette.tabFill;
+  drawRoundedRect(ctx, bx, y, tabW, tabH, 2);
   ctx.fill();
 
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = theme.border;
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = palette.tabBorder;
   ctx.stroke();
 
-  ctx.fillStyle = theme.text;
+  const midY = y + tabH / 2 + 0.5;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  ctx.font = labelFont;
+  ctx.fillStyle = palette.tabLabelInk;
+  ctx.fillText(label, bx + padX, midY);
+
+  ctx.font = hexFont;
+  ctx.fillStyle = palette.tabHexInk;
+  ctx.fillText(hexText, bx + padX + labelW + gap, midY);
+  ctx.restore();
+}
+
+function drawTrackedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  cy: number,
+  letterSpacing: number,
+): void {
+  const chars = Array.from(text);
+  const widths = chars.map((ch) => ctx.measureText(ch).width);
+  const totalW =
+    widths.reduce((sum, w) => sum + w, 0) + Math.max(0, chars.length - 1) * letterSpacing;
+  let x = cx - totalW / 2;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], x, cy);
+    x += widths[i] + letterSpacing;
+  }
+}
+
+function drawDiamondOrnament(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r, cy);
+  ctx.lineTo(cx, cy + r);
+  ctx.lineTo(cx - r, cy);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/**
+ * Draws a bespoke artisanal circular letterpress atelier seal rotated at -7deg,
+ * with double rings, cardinal ornaments, micro-labels, and organic paper-grain
+ * ink breakups so it reads like a real studio stamp on archival stock.
+ */
+function drawCircularAtelierSeal(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  stamp: StudioStampMeta,
+  palette: ShareCardPalette,
+  seed: number,
+): void {
+  const outerR = 56;
+  const innerR = 48;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((-7 * Math.PI) / 180);
+
+  // Subtle letterpress ink tint inside seal
+  ctx.beginPath();
+  ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+  ctx.fillStyle = stamp.ink;
+  ctx.globalAlpha = palette.isDark ? 0.09 : 0.055;
+  ctx.fill();
+
+  // Outer stamp ring
+  ctx.globalAlpha = 0.92;
+  ctx.beginPath();
+  ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+  ctx.lineWidth = 2.6;
+  ctx.strokeStyle = stamp.ink;
+  ctx.stroke();
+
+  // Inner concentric ring
+  ctx.globalAlpha = 0.72;
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+  ctx.lineWidth = 1.15;
+  ctx.strokeStyle = stamp.ink;
+  ctx.stroke();
+
+  // Subtle horizontal register hairlines framing the center tier word
+  ctx.globalAlpha = 0.36;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-30, -14);
+  ctx.lineTo(30, -14);
+  ctx.moveTo(-30, 14);
+  ctx.lineTo(30, 14);
+  ctx.stroke();
+
+  // Decorative cardinal dots / diamonds
+  ctx.globalAlpha = 0.82;
+  ctx.fillStyle = stamp.ink;
+  drawDiamondOrnament(ctx, -40, 0, 2.5);
+  drawDiamondOrnament(ctx, 40, 0, 2.5);
+  ctx.beginPath();
+  ctx.arc(0, -39, 1.8, 0, Math.PI * 2);
+  ctx.arc(0, 39, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Micro-labels: ATELIER (top) & SEAL (bottom)
+  ctx.globalAlpha = 0.84;
+  ctx.font = '700 9.5px "Plus Jakarta Sans", system-ui, sans-serif';
+  drawTrackedText(ctx, 'ATELIER', 0, -25, 2.2);
+  drawTrackedText(ctx, 'SEAL', 0, 26, 2.6);
+
+  // Bold centered tier word auto-fitted inside the inner ring
+  let fontSize = 15;
+  ctx.font = `900 ${fontSize}px "Plus Jakarta Sans", Nunito, system-ui, sans-serif`;
+  while (fontSize > 11 && ctx.measureText(stamp.label).width > 74) {
+    fontSize -= 0.5;
+    ctx.font = `900 ${fontSize}px "Plus Jakarta Sans", Nunito, system-ui, sans-serif`;
+  }
+  ctx.globalAlpha = 0.96;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, bx + bw / 2, y + pillH / 2 + 0.5);
+  ctx.fillText(stamp.label, 0, 0.5);
+
+  // Deterministic organic letterpress ink-stipple breakups (paper flecks)
+  let s = seed >>> 0 || 4242;
+  const nextRand = () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 0xffffffff;
+  };
+  ctx.fillStyle = palette.paperHex;
+  for (let i = 0; i < 64; i++) {
+    const angle = nextRand() * Math.PI * 2;
+    const onRing = nextRand() > 0.35;
+    const radius = onRing
+      ? (nextRand() > 0.45 ? outerR : innerR) + (nextRand() - 0.5) * 3.2
+      : nextRand() * (innerR - 4);
+    const sx = Math.cos(angle) * radius;
+    const sy = Math.sin(angle) * radius;
+    const sz = 1 + nextRand() * 1.9;
+    ctx.globalAlpha = 0.26 + nextRand() * 0.34;
+    ctx.fillRect(sx - sz / 2, sy - sz / 2, sz, sz);
+  }
+
   ctx.restore();
 }
 
 /**
- * Renders a collectible 4:5 (1080×1350) full-bleed archival Gallery Specimen Polaroid PNG.
- * Uses direct rounded-corner path fills with zero ctx.clip() calls so Firefox Android /
- * Gecko, Safari iOS, and Chromium all render identical pixel-accurate swatches.
- * Immediately zeroes temporary canvas dimensions after export to stay below iOS Safari's
- * canvas backing-store ceiling.
+ * Renders a panoramic 5:3 (1500×900) Horizontal Gallery Specimen Print PNG.
+ * Uses direct rounded-corner path fills with zero ctx.clip() or arcTo() calls
+ * so Firefox Android / Gecko, Safari iOS, and Chromium all render identical
+ * pixel-accurate split paint fields.
  */
 export async function renderShareCardPng(
   input: ShareCardInput,
@@ -486,254 +637,114 @@ export async function renderShareCardPng(
   }
 
   try {
+    const theme = input.theme ?? 'light';
+    const palette = getShareCardPalette(theme);
     const targetHex = input.target.hex.toUpperCase();
     const mixHex = input.mixHex.toUpperCase();
 
-    // 1. Full-Bleed Archival Cotton Paper + Subtle Fine Grain (zero outer grey box)
-    ctx.fillStyle = PAPER_BG_HEX;
+    // 1. Edge-to-Edge Archival Paper Stock + Subtle Deterministic Grain (NO nested outer frame)
+    ctx.fillStyle = palette.paperHex;
     ctx.fillRect(0, 0, width, height);
-    drawCottonPaperGrain(ctx, 0, 0, width, height, 1777);
+    drawArchivalPaperGrain(ctx, width, height, palette.isDark, 1777);
 
-    // Single crisp gallery hairline border (inset 28px, rx 20)
-    drawRoundedRect(ctx, 28, 28, width - 56, height - 56, 20);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = 'rgba(28, 25, 23, 0.14)';
-    ctx.stroke();
+    // 2. Pure Panoramic Zero-Gap Split Paint Field (y: 44..544, 1412×500, crisp 3px corners)
+    const marginX = 44;
+    const swX = marginX;
+    const swY = 44;
+    const swW = width - marginX * 2; // 1412px (exact 706px halves meeting at x = 750)
+    const swH = 500;
+    const swR = 3;
+    const halfW = swW / 2;
 
-    const innerX = 56;
-    const innerW = width - innerX * 2; // 968px (even integer -> exact 484px halves)
-
-    // 2. Top Masthead (y: 52..118)
-    let logo = await loadImage(logoSrc);
-    if (!logo && logoSrc !== '/assets/splotch-logo.png') {
-      logo = await loadImage('/assets/splotch-logo.png');
-    }
-    if (logo && logo.naturalWidth > 0) {
-      const logoH = 52;
-      const logoW = (logo.naturalWidth / logo.naturalHeight) * logoH;
-      ctx.drawImage(logo, innerX, 58, logoW, logoH);
-    } else {
-      ctx.fillStyle = INK_PRIMARY;
-      ctx.font = '900 40px Nunito, system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('Splotch', innerX, 84);
-    }
-
-    const modeTag = formatMastheadTag(input.target);
-    const dateTag = formatDateTag(input.target.dateKey);
-
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = INK_PRIMARY;
-    ctx.font = '800 22px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(modeTag, innerX + innerW, 80);
-    ctx.fillStyle = INK_MUTED;
-    ctx.font = '600 19px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(dateTag, innerX + innerW, 106);
-
-    // 3. Monumental Zero-Gap Split-Swatch Hero (y: 140..784, 644px tall — ~48% of card)
-    const swX = innerX;
-    const swY = 140;
-    const swW = innerW;
-    const swH = 644;
-    const swR = 20;
-    const halfW = swW / 2; // 484px exact integer boundary at x = 540
-
-    // Left half: exact targetHex (direct path fill, NO ctx.clip())
+    // Left half: exact targetHex (direct path fill, NO ctx.clip(), NO sheen wash)
     drawRoundedRectRadii(ctx, swX, swY, halfW, swH, [swR, 0, 0, swR]);
     ctx.fillStyle = targetHex;
     ctx.fill();
 
-    // Right half: exact player mixHex touching edge-to-edge with zero gap (NO ctx.clip())
+    // Right half: exact player mixHex touching edge-to-edge at x = 750 with ZERO seam
     drawRoundedRectRadii(ctx, swX + halfW, swY, halfW, swH, [0, swR, swR, 0]);
     ctx.fillStyle = mixHex;
     ctx.fill();
 
-    // Whisper-soft top studio sheen (max 5% alpha, never washes out true pigment color)
-    const sheenH = 240;
-    const sheen = ctx.createLinearGradient(swX, swY, swX, swY + sheenH);
-    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.05)');
-    sheen.addColorStop(0.5, 'rgba(255, 255, 255, 0.015)');
-    sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    drawRoundedRectRadii(ctx, swX, swY, swW, sheenH, [swR, swR, 0, 0]);
-    ctx.fillStyle = sheen;
-    ctx.fill();
-
-    // Crisp hairline gallery frame around swatch
+    // Crisp 1px architectural outline so near-paper paint fields hold a clean edge
     drawRoundedRect(ctx, swX, swY, swW, swH, swR);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = 'rgba(28, 25, 23, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.swatchBorder;
     ctx.stroke();
 
-    // Two tiny 10px exterior center registration tick marks (top & bottom of split seam)
-    const centerX = swX + halfW;
-    ctx.save();
-    ctx.strokeStyle = 'rgba(28, 25, 23, 0.3)';
-    ctx.lineWidth = 1.75;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(centerX, swY - 14);
-    ctx.lineTo(centerX, swY - 4);
-    ctx.moveTo(centerX, swY + swH + 4);
-    ctx.lineTo(centerX, swY + swH + 14);
-    ctx.stroke();
-    ctx.restore();
-
-    // Contrast-aware corner glass pills inside the swatch
-    const targetPillTheme = getContrastPillTheme(targetHex);
-    const mixPillTheme = getContrastPillTheme(mixHex);
-    const labelPillFont = '800 17px "Plus Jakarta Sans", system-ui, sans-serif';
-    const hexPillFont = '700 19px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-
-    drawContrastCornerPill(
+    // ONLY 2 crisp architectural museum-label tabs (2px corners) in bottom corners
+    const tabInset = 18;
+    const tabY = swY + swH - tabInset - 38;
+    drawMuseumCornerTab(
       ctx,
-      'TARGET',
-      swX + 22,
-      swY + 22,
-      'left',
-      targetPillTheme,
-      labelPillFont,
-      36,
-      16,
-    );
-    drawContrastCornerPill(
-      ctx,
-      'YOURS',
-      swX + swW - 22,
-      swY + 22,
-      'right',
-      mixPillTheme,
-      labelPillFont,
-      36,
-      16,
-    );
-    drawContrastCornerPill(
-      ctx,
+      SHARE_CARD_TARGET_LABEL,
       targetHex,
-      swX + 22,
-      swY + swH - 22 - 38,
+      swX + tabInset,
+      tabY,
       'left',
-      targetPillTheme,
-      hexPillFont,
-      38,
-      16,
+      palette,
     );
-    drawContrastCornerPill(
+    drawMuseumCornerTab(
       ctx,
+      SHARE_CARD_PLAYER_LABEL,
       mixHex,
-      swX + swW - 22,
-      swY + swH - 22 - 38,
+      swX + swW - tabInset,
+      tabY,
       'right',
-      mixPillTheme,
-      hexPillFont,
-      38,
-      16,
+      palette,
     );
 
-    // 4. Editorial Title, Studio Tier Rubber Stamp & Monumental Score (y: 814..974)
-    const stamp = getStudioStampMeta(input.score, input.deltaE);
-    ctx.font = '900 21px Nunito, "Plus Jakarta Sans", system-ui, sans-serif';
-    const stampW = Math.max(176, Math.ceil(ctx.measureText(stamp.label).width + 44));
-    const stampH = 48;
-    const stampCX = innerX + innerW - stampW / 2 - 4;
-    const stampCY = 846;
+    // 3. Architectural Swiss Bottom Chin (y: 572..862)
+    // Row 1 Left Column (x: 44..940)
+    const leftX = marginX;
+    const leftMaxW = 896;
 
-    // Row 1 Left: Bold editorial Target Color Name (auto-fit to never collide with stamp)
-    const maxTitleW = innerW - stampW - 36;
-    let titleSize = 46;
-    ctx.font = `900 ${titleSize}px Nunito, "Plus Jakarta Sans", system-ui, sans-serif`;
-    if (ctx.measureText(input.target.colorName).width > maxTitleW) {
-      titleSize = 38;
-      ctx.font = `900 ${titleSize}px Nunito, "Plus Jakarta Sans", system-ui, sans-serif`;
+    // Target Color Name (48px bold sans)
+    let titleSize = 48;
+    ctx.font = `800 ${titleSize}px "Plus Jakarta Sans", Nunito, system-ui, sans-serif`;
+    if (ctx.measureText(input.target.colorName).width > leftMaxW) {
+      titleSize = 40;
+      ctx.font = `800 ${titleSize}px "Plus Jakarta Sans", Nunito, system-ui, sans-serif`;
     }
     let displayTitle = input.target.colorName;
-    while (displayTitle.length > 4 && ctx.measureText(displayTitle).width > maxTitleW) {
+    while (displayTitle.length > 4 && ctx.measureText(displayTitle).width > leftMaxW) {
       displayTitle = `${displayTitle.slice(0, -2).trimEnd()}…`;
     }
-    ctx.fillStyle = INK_PRIMARY;
+    ctx.fillStyle = palette.inkPrimary;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(displayTitle, innerX, 860);
+    ctx.fillText(displayTitle, leftX, 624);
 
-    // Row 1 Right: Rotated (-4deg) Tactile Studio Tier Rubber Stamp
-    ctx.save();
-    ctx.translate(stampCX, stampCY);
-    ctx.rotate((-4 * Math.PI) / 180);
-    ctx.fillStyle = stamp.fill;
-    drawRoundedRect(ctx, -stampW / 2, -stampH / 2, stampW, stampH, 10);
-    ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = stamp.ink;
-    ctx.stroke();
+    // Painter Quip (24px editorial serif italic, 1–2 lines max, NO | blockquote bar)
+    const quipText = (input.quip ?? '').trim();
+    let quipLines: string[] = [];
+    if (quipText) {
+      ctx.font = 'italic 400 24px Georgia, "Times New Roman", serif';
+      quipLines = wrapTextLines(ctx, `“${quipText}”`, leftMaxW, 2);
+      ctx.fillStyle = palette.inkSecondary;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      for (let i = 0; i < quipLines.length; i++) {
+        ctx.fillText(quipLines[i], leftX, 664 + i * 32);
+      }
+    }
 
-    // Inner double-line rubber-stamp impression
-    ctx.globalAlpha = 0.42;
-    drawRoundedRect(ctx, -stampW / 2 + 4.5, -stampH / 2 + 4.5, stampW - 9, stampH - 9, 6.5);
-    ctx.lineWidth = 1.1;
-    ctx.strokeStyle = stamp.ink;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-
-    ctx.fillStyle = stamp.ink;
-    ctx.font = '900 21px Nunito, "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(stamp.label, 0, 1);
-    ctx.restore();
-
-    // Row 2: Monumental Score % (88px) + Vertical Hairline Divider + Stacked Telemetry
-    const scoreStr = `${input.score.toFixed(1)}%`;
-    ctx.fillStyle = INK_PRIMARY;
-    ctx.font = '900 88px Nunito, "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(scoreStr, innerX, 964);
-
-    const scoreW = ctx.measureText(scoreStr).width;
-    const dividerX = Math.round(innerX + scoreW + 28);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(dividerX, 902);
-    ctx.lineTo(dividerX, 962);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = 'rgba(28, 25, 23, 0.16)';
-    ctx.stroke();
-    ctx.restore();
-
+    // Crisp 8px Proportional Pigment DNA Bar (2px corners, hairline outline)
     const recipeItems = buildRecipeStripItems(input.mixAmounts);
-    const countText = formatDabCount(input.dabsUsed);
-    const dabsText = `${countText} ${countText === '1' ? 'dab' : 'dabs'}`;
-    const telemetryX = dividerX + 26;
-
-    ctx.fillStyle = INK_SECONDARY;
-    ctx.font = '700 26px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(`ΔE00 ${input.deltaE.toFixed(1)}  ·  ${dabsText}`, telemetryX, 929);
-
-    const subTelemetry =
-      recipeItems.length > 0
-        ? `${recipeItems.length} ${recipeItems.length === 1 ? 'PIGMENT' : 'PIGMENTS'}  ·  ${input.tier.toUpperCase()}`
-        : input.tier.toUpperCase();
-    ctx.fillStyle = INK_MUTED;
-    ctx.font = '700 18px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(subTelemetry, telemetryX, 959);
-
-    // 5. Proportional Pigment DNA Bar & Recipe Strip (y: 1002..1110)
-    const dnaY = 1002;
-    const dnaH = 16;
-    const dnaR = dnaH / 2;
+    const dnaY = quipLines.length >= 2 ? 720 : quipLines.length === 1 ? 694 : 662;
+    const dnaH = 8;
+    const dnaR = 2;
 
     if (recipeItems.length > 0) {
       const totalAmount = recipeItems.reduce((sum, item) => sum + item.amount, 0) || 1;
-      let segX = innerX;
+      let segX = leftX;
       for (let i = 0; i < recipeItems.length; i++) {
         const item = recipeItems[i];
         const isFirst = i === 0;
         const isLast = i === recipeItems.length - 1;
         const segW = isLast
-          ? innerX + innerW - segX
-          : Math.max(8, Math.round((item.amount / totalAmount) * innerW));
+          ? leftX + leftMaxW - segX
+          : Math.max(6, Math.round((item.amount / totalAmount) * leftMaxW));
         const radii: [number, number, number, number] =
           recipeItems.length === 1
             ? [dnaR, dnaR, dnaR, dnaR]
@@ -748,120 +759,136 @@ export async function renderShareCardPng(
         segX += segW;
       }
     } else {
-      // Fallback 2-tone bar if mixAmounts omitted
-      drawRoundedRectRadii(ctx, innerX, dnaY, halfW, dnaH, [dnaR, 0, 0, dnaR]);
+      const halfDnaW = leftMaxW / 2;
+      drawRoundedRectRadii(ctx, leftX, dnaY, halfDnaW, dnaH, [dnaR, 0, 0, dnaR]);
       ctx.fillStyle = targetHex;
       ctx.fill();
-      drawRoundedRectRadii(ctx, innerX + halfW, dnaY, halfW, dnaH, [0, dnaR, dnaR, 0]);
+      drawRoundedRectRadii(ctx, leftX + halfDnaW, dnaY, halfDnaW, dnaH, [0, dnaR, dnaR, 0]);
       ctx.fillStyle = mixHex;
       ctx.fill();
     }
 
-    // Crisp hairline around DNA bar so Titanium White segments read clearly on archival paper
-    drawRoundedRect(ctx, innerX, dnaY, innerW, dnaH, dnaR);
-    ctx.lineWidth = 1.25;
-    ctx.strokeStyle = 'rgba(28, 25, 23, 0.15)';
+    drawRoundedRect(ctx, leftX, dnaY, leftMaxW, dnaH, dnaR);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.dnaBorder;
     ctx.stroke();
 
-    // Glossy paint-dot recipe chips directly below DNA bar (up to 2 clean rows)
+    // Single Naked Typographic Formula Line (pure glossy paint dots + clean text, ZERO pill borders)
     if (recipeItems.length > 0) {
-      const chipGapX = 12;
-      const chipGapY = 10;
-      const dotR = 9;
-      ctx.font = '700 19px "Plus Jakarta Sans", system-ui, sans-serif';
+      const formulaY = dnaY + 32;
+      let fontSize = 18;
+      let dotR = 6.5;
+      let itemGap = 24;
+      const dotGap = 8;
 
-      const rows: { items: { item: RecipeStripItem; width: number }[] }[] = [];
-      let currentRow: { item: RecipeStripItem; width: number }[] = [];
-      let currentW = 0;
+      const measureFormula = (size: number, r: number, gap: number) => {
+        ctx.font = `600 ${size}px "Plus Jakarta Sans", system-ui, sans-serif`;
+        return recipeItems.reduce(
+          (sum, item, idx) =>
+            sum + (idx > 0 ? gap : 0) + r * 2 + dotGap + ctx.measureText(item.label).width,
+          0,
+        );
+      };
 
-      for (const item of recipeItems) {
-        const textW = ctx.measureText(item.label).width;
-        const pillW = Math.ceil(14 + dotR * 2 + 10 + textW + 16);
-        const nextW = currentRow.length === 0 ? pillW : currentW + chipGapX + pillW;
-        if (currentRow.length > 0 && nextW > innerW) {
-          rows.push({ items: currentRow });
-          currentRow = [{ item, width: pillW }];
-          currentW = pillW;
-        } else {
-          currentRow.push({ item, width: pillW });
-          currentW = nextW;
-        }
-      }
-      if (currentRow.length > 0) {
-        rows.push({ items: currentRow });
+      if (measureFormula(fontSize, dotR, itemGap) > leftMaxW) {
+        fontSize = 16;
+        dotR = 5.5;
+        itemGap = 16;
       }
 
-      const visibleRows = rows.slice(0, 2);
-      const chipH = visibleRows.length === 1 ? 42 : 36;
-      const startChipY = visibleRows.length === 1 ? 1040 : 1032;
-
-      for (let r = 0; r < visibleRows.length; r++) {
-        const row = visibleRows[r];
-        let rx = innerX;
-        const ry = startChipY + r * (chipH + chipGapY);
-        for (const { item, width: pillW } of row.items) {
-          ctx.fillStyle = '#EFECE4';
-          drawRoundedRect(ctx, rx, ry, pillW, chipH, chipH / 2);
-          ctx.fill();
-          ctx.lineWidth = 1.25;
-          ctx.strokeStyle = 'rgba(28, 25, 23, 0.13)';
-          ctx.stroke();
-
-          drawGlossyPaintDot(ctx, rx + 14 + dotR, ry + chipH / 2, dotR, item.hex);
-
-          ctx.fillStyle = INK_PRIMARY;
-          ctx.font = '700 19px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      let cursorX = leftX;
+      for (let i = 0; i < recipeItems.length; i++) {
+        const item = recipeItems[i];
+        const itemW = dotR * 2 + dotGap + ctx.measureText(item.label).width;
+        const remaining = recipeItems.length - i;
+        if (i > 0 && cursorX + itemW > leftX + leftMaxW - (remaining > 1 ? 42 : 0)) {
+          ctx.fillStyle = palette.inkMuted;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(item.label, rx + 14 + dotR * 2 + 10, ry + chipH / 2 + 0.5);
-
-          rx += pillW + chipGapX;
+          ctx.fillText(`+${remaining}`, cursorX, formulaY);
+          break;
         }
+        drawGlossyPaintDot(ctx, cursorX + dotR, formulaY, dotR, item.hex, palette);
+        ctx.fillStyle = palette.inkPrimary;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(item.label, cursorX + dotR * 2 + dotGap, formulaY + 0.5);
+        cursorX += itemW + itemGap;
       }
     }
 
-    // 6. Editorial Painter Quip Callout (y: 1138..1238)
-    const quipText = (input.quip ?? '').trim();
-    if (quipText) {
-      ctx.font = 'italic 500 28px Georgia, "Times New Roman", serif';
-      const quipLines = wrapTextLines(ctx, `“${quipText}”`, innerW - 26, 2);
-      const lineHeight = 38;
-      const blockH = quipLines.length * lineHeight;
-      const blockTop = Math.round(1188 - blockH / 2);
+    // Row 1 Right Column (x: 980..1456, flush-right)
+    const rightEdgeX = width - marginX; // 1456
+    const scoreStr = `${input.score.toFixed(1)}%`;
+    ctx.font = '800 86px "Plus Jakarta Sans", Nunito, system-ui, sans-serif';
+    const scoreWidth = ctx.measureText(scoreStr).width;
 
-      // Left vertical accent bar tinted with playerHex (clamped for archival paper contrast)
-      const accentHex = clampAccentColorForPaper(mixHex);
-      ctx.fillStyle = accentHex;
-      drawRoundedRect(ctx, innerX, blockTop + 2, 5, blockH - 4, 2.5);
-      ctx.fill();
+    ctx.fillStyle = palette.inkPrimary;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(scoreStr, rightEdgeX, 668);
 
-      ctx.fillStyle = INK_SECONDARY;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
-      for (let i = 0; i < quipLines.length; i++) {
-        ctx.fillText(quipLines[i], innerX + 22, blockTop + 28 + i * lineHeight);
-      }
-    }
+    // Directly under score: ONLY ΔE00 X.X · N dabs (ZERO duplicate tier text)
+    const countText = formatDabCount(input.dabsUsed);
+    const dabsText = `${countText} ${countText === '1' ? 'dab' : 'dabs'}`;
+    ctx.fillStyle = palette.inkMuted;
+    ctx.font = '600 22px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(`ΔE00 ${input.deltaE.toFixed(1)} · ${dabsText}`, rightEdgeX, 708);
 
-    // 7. Grounded Specimen Footer (y: 1266..1314)
-    const footerRuleY = 1264;
+    // Bespoke Artisanal Circular Atelier Seal beside the score (-7deg rotation)
+    const stamp = getStudioStampMeta(input.score, input.deltaE, theme);
+    const sealCX = Math.max(1036, Math.min(1066, Math.round(rightEdgeX - scoreWidth - 88)));
+    const sealCY = 654;
+    const stampSeed = Math.round(input.score * 100) * 31 + Math.round(input.deltaE * 100) * 17;
+    drawCircularAtelierSeal(ctx, sealCX, sealCY, stamp, palette, stampSeed);
+
+    // 4. Row 2: Quiet Print Colophon (y: 792..862)
+    const ruleY = 792;
     ctx.beginPath();
-    ctx.moveTo(innerX, footerRuleY);
-    ctx.lineTo(innerX + innerW, footerRuleY);
-    ctx.lineWidth = 1.25;
-    ctx.strokeStyle = 'rgba(28, 25, 23, 0.14)';
+    ctx.moveTo(marginX, ruleY);
+    ctx.lineTo(rightEdgeX, ruleY);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.hairline;
     ctx.stroke();
 
-    ctx.textBaseline = 'alphabetic';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = INK_MUTED;
-    ctx.font = '700 16px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText('MIXED BY EYE WITH REAL PIGMENTS', innerX, 1298);
+    // Left: crisp splotch-logo.webp (~38px tall)
+    let logo = await loadImage(logoSrc);
+    if (!logo && logoSrc !== '/assets/splotch-logo.png') {
+      logo = await loadImage('/assets/splotch-logo.png');
+    }
+    const colophonCenterY = 832;
+    if (logo && logo.naturalWidth > 0) {
+      const logoH = 38;
+      const logoW = (logo.naturalWidth / logo.naturalHeight) * logoH;
+      ctx.drawImage(logo, marginX, Math.round(colophonCenterY - logoH / 2), logoW, logoH);
+    } else {
+      ctx.fillStyle = palette.inkPrimary;
+      ctx.font = '900 28px Nunito, "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Splotch', marginX, colophonCenterY);
+    }
 
+    // Right: quiet tracked uppercase metadata + domain (NO marketing slogan)
+    const modeTag = formatColophonModeTag(input.target);
+    const dateTag = formatDateTagUpper(input.target.dateKey);
+    const domainText = 'splotch.weecee.dpdns.org';
+    const metaPrefix = `${modeTag} · ${dateTag}`;
+
+    ctx.textBaseline = 'middle';
     ctx.textAlign = 'right';
-    ctx.fillStyle = INK_PRIMARY;
-    ctx.font = '800 20px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText('splotch.weecee.dpdns.org', innerX + innerW, 1298);
+
+    ctx.font = '600 17px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = palette.inkPrimary;
+    const domainW = ctx.measureText(domainText).width;
+    ctx.fillText(domainText, rightEdgeX, colophonCenterY);
+
+    ctx.font = '700 15px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = palette.inkMuted;
+    ctx.fillText(`${metaPrefix}   ·   `, rightEdgeX - domainW, colophonCenterY);
 
     const dataUrl = canvas.toDataURL('image/png');
     const blob = await new Promise<Blob | null>((resolve) =>

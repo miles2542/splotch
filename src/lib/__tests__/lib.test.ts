@@ -29,11 +29,11 @@ import {
 import {
   buildRecipeStripItems,
   buildSpoilerFreeShareText,
-  clampAccentColorForPaper,
-  getContrastPillTheme,
-  getRelativeLuminance,
+  getShareCardPalette,
   getStudioStampMeta,
   SHARE_CARD_HEIGHT,
+  SHARE_CARD_PLAYER_LABEL,
+  SHARE_CARD_TARGET_LABEL,
   SHARE_CARD_WIDTH,
 } from '../shareCard';
 import {
@@ -275,9 +275,11 @@ describe('Splotch Studio UI Libs', () => {
     expect(gray.profile.toLowerCase()).toContain('neutral');
   });
 
-  it('builds 1080x1350 Polaroid recipe strips with formatDabCount and never emits 0x labels', () => {
-    expect(SHARE_CARD_WIDTH).toBe(1080);
-    expect(SHARE_CARD_HEIGHT).toBe(1350);
+  it('builds 1500x900 horizontal specimen recipe strips with formatDabCount and MINE/TARGET labels', () => {
+    expect(SHARE_CARD_WIDTH).toBe(1500);
+    expect(SHARE_CARD_HEIGHT).toBe(900);
+    expect(SHARE_CARD_TARGET_LABEL).toBe('TARGET');
+    expect(SHARE_CARD_PLAYER_LABEL).toBe('MINE');
 
     let mix = createPigmentMix('classic_10dab');
     mix = addDab(mix, 'mars_black', 3);
@@ -290,25 +292,36 @@ describe('Splotch Studio UI Libs', () => {
     expect(items.every((i) => !i.label.startsWith('0×'))).toBe(true);
   });
 
-  it('picks contrast-aware Polaroid glass pill themes, paper-safe accent bars, and studio tier stamps', () => {
-    const darkTheme = getContrastPillTheme('#5C3E28');
-    expect(darkTheme.mode).toBe('light-on-dark');
-    expect(darkTheme.text).toBe('#FAF8F4');
+  it('resolves theme-aware archival paper, architectural museum tabs, and circular atelier seal inks', () => {
+    const light = getShareCardPalette('light');
+    expect(light.isDark).toBe(false);
+    expect(light.paperHex).toBe('#F6F3EC');
+    expect(light.inkPrimary).toBe('#1C1917');
+    expect(light.tabFill).toBe('#F8F6F1');
+    expect(light.tabHexInk).toBe('#1C1917');
 
-    const pastelTheme = getContrastPillTheme('#F4E3B4');
-    expect(pastelTheme.mode).toBe('dark-on-light');
-    expect(pastelTheme.text).toBe('#1C1917');
+    const dark = getShareCardPalette('dark');
+    expect(dark.isDark).toBe(true);
+    expect(dark.paperHex).toBe('#22201E');
+    expect(dark.inkPrimary).toBe('#F2EFE9');
+    expect(dark.tabFill).toBe('#262422');
+    expect(dark.tabHexInk).toBe('#F2EFE9');
 
-    // Deep tones pass through untouched; near-white tones clamp darker for visibility on #F7F4ED paper
-    expect(clampAccentColorForPaper('#5C3F2C')).toBe('#5C3F2C');
-    expect(getRelativeLuminance(clampAccentColorForPaper('#FAF8F2'))).toBeLessThan(0.5);
+    const dim = getShareCardPalette('dim');
+    expect(dim.isDark).toBe(true);
+    expect(dim.paperHex).toBe('#22201E');
 
-    expect(getStudioStampMeta(99.7, 0.3).label).toBe('PERFECT');
-    expect(getStudioStampMeta(98.1, 0.9).label).toBe('MASTER EYE');
-    expect(getStudioStampMeta(96.8, 1.3).label).toBe('EXCELLENT');
-    expect(getStudioStampMeta(89.5, 2.8).label).toBe('GREAT EYE');
-    expect(getStudioStampMeta(76.0, 6.2).label).toBe('CLOSE MATCH');
-    expect(getStudioStampMeta(52.0, 14.0).label).toBe('WARMING UP');
+    expect(getStudioStampMeta(99.7, 0.3, 'light')).toEqual({ label: 'PERFECT', ink: '#2D6A4F' });
+    expect(getStudioStampMeta(98.1, 0.9, 'light')).toEqual({ label: 'MASTER EYE', ink: '#2D6A4F' });
+    expect(getStudioStampMeta(96.8, 1.3, 'light')).toEqual({ label: 'EXCELLENT', ink: '#B83B28' });
+    expect(getStudioStampMeta(89.5, 2.8, 'light')).toEqual({ label: 'GREAT EYE', ink: '#B83B28' });
+    expect(getStudioStampMeta(76.0, 6.2, 'light')).toEqual({ label: 'CLOSE', ink: '#9A6324' });
+    expect(getStudioStampMeta(52.0, 14.0, 'light')).toEqual({ label: 'WARM UP', ink: '#57534E' });
+
+    expect(getStudioStampMeta(99.7, 0.3, 'dark').ink).toBe('#5EC295');
+    expect(getStudioStampMeta(96.8, 1.3, 'dark').ink).toBe('#EB6B54');
+    expect(getStudioStampMeta(76.0, 6.2, 'dim').ink).toBe('#E0A458');
+    expect(getStudioStampMeta(52.0, 14.0, 'dark').ink).toBe('#B5AEA6');
   });
 
   it('persists volume and vibrationEnabled defaults and clamps invalid stored volume', () => {

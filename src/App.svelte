@@ -806,6 +806,11 @@
     optimal={roundBreakdown.optimal}
     newlyUnlockedSwatch={roundBreakdown.newlyUnlockedSwatch}
     playerName={persisted.settings.playerName}
+    theme={persisted.settings.theme === 'dark'
+      ? persisted.settings.darkMat === 'dim_slate'
+        ? 'dim'
+        : 'dark'
+      : 'light'}
     returnFocusTo={breakdownOpenerEl}
     onWatchOptimal={handleWatchOptimal}
     onPlayNext={() => resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe))}
