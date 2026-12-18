@@ -23,7 +23,9 @@ import {
   projectKnifeSpriteToSlab,
   resolveBladeTipFromHandle,
   SlabEngine,
+  SWIRL_CHOREOGRAPHY_STYLES,
   type RgbTuple,
+  type SwirlChoreographyStyle,
   type SwirlReplayFrame,
 } from '../index';
 
@@ -531,8 +533,8 @@ describe('SlabEngine', () => {
     expect(engine.getKnifeTipColor()).toEqual(target);
   });
 
-  it('varies 880ms Auto-Mix swirl trajectories per invocation, reports velocity, and stays undo-safe after Toss Half or queued dab', async () => {
-    expect(AUTO_MIX_SWIRL_DURATION_MS).toBe(880);
+  it('varies 680ms Auto-Mix swirl trajectories per invocation, reports velocity, and stays undo-safe after Toss Half or queued dab', async () => {
+    expect(AUTO_MIX_SWIRL_DURATION_MS).toBe(680);
 
     const engine = new SlabEngine();
     engine.mount(createHeadlessCanvas(), { surfaceColor: '#EFECE6', autoResize: false });
@@ -571,8 +573,9 @@ describe('SlabEngine', () => {
     const run2: SwirlReplayFrame[] = [];
     await engine.animateSwirlMix(AUTO_MIX_SWIRL_DURATION_MS, (f) => run2.push(f));
     expect(engine.isBlended()).toBe(true);
+    expect(run2[0].style).not.toBe(run1[0].style);
 
-    // Per-invocation phase/direction variation ensures repeated Auto-Mix calls follow distinct paths
+    // Per-invocation choreography variation ensures repeated Auto-Mix calls follow distinct paths
     const diff = run1.reduce(
       (acc, f, i) => acc + Math.hypot(f.bladeX - run2[i].bladeX, f.bladeY - run2[i].bladeY),
       0,
@@ -580,5 +583,95 @@ describe('SlabEngine', () => {
     expect(diff).toBeGreaterThan(1.0);
 
     engine.destroy();
+  });
+
+  it('cycles all 5 palette-knife choreographies without back-to-back repeats and blends smoothly at 680ms', async () => {
+    expect(SWIRL_CHOREOGRAPHY_STYLES).toEqual([
+      'figure8',
+      'crisscross',
+      'gather_spiral',
+      'ribbon_butter',
+      'clover_whisk',
+    ]);
+
+    const yellow = hexToSRGB(PIGMENT_BY_ID.hansa_yellow.hex);
+    const blue = hexToSRGB(PIGMENT_BY_ID.phthalo_blue.hex);
+    const red = hexToSRGB(PIGMENT_BY_ID.cadmium_red.hex);
+    const white = hexToSRGB(PIGMENT_BY_ID.titanium_white.hex);
+    const target: RgbTuple = [124, 132, 118];
+
+    // 1. Verify each of the 5 styles independently produces distinct, bounded, smooth, fully blended output
+    const traces = new Map<SwirlChoreographyStyle, SwirlReplayFrame[]>();
+    for (const style of SWIRL_CHOREOGRAPHY_STYLES) {
+      const engine = new SlabEngine();
+      engine.mount(createHeadlessCanvas(), { surfaceColor: '#EFECE6', autoResize: false });
+      engine.setTargetColor(target);
+      engine.dropDab(yellow, 0.34, 0.36);
+      engine.dropDab(blue, 0.66, 0.36);
+      engine.dropDab(red, 0.34, 0.64);
+      engine.dropDab(white, 0.66, 0.64);
+      expect(engine.isBlended()).toBe(false);
+
+      const frames: SwirlReplayFrame[] = [];
+      await engine.animateSwirlMix(AUTO_MIX_SWIRL_DURATION_MS, (f) => frames.push(f), { style });
+
+      expect(frames.length).toBeGreaterThanOrEqual(40);
+      expect(frames[0].style).toBe(style);
+      expect(frames[frames.length - 1].progress).toBe(1);
+      expect(
+        frames.every(
+          (f) =>
+            f.bladeX >= 0.08 &&
+            f.bladeX <= 0.92 &&
+            f.bladeY >= 0.08 &&
+            f.bladeY <= 0.92 &&
+            Number.isFinite(f.angle) &&
+            Number.isFinite(f.speed) &&
+            f.speed > 0,
+        ),
+      ).toBe(true);
+      expect(engine.isBlended()).toBe(true);
+      expect(engine.getBlendProgress()).toBe(1);
+      expect(engine.getKnifeTipColor()).toEqual(target);
+
+      traces.set(style, frames);
+      engine.destroy();
+    }
+
+    // Every pair of styles must produce genuinely distinct trajectories
+    for (let i = 0; i < SWIRL_CHOREOGRAPHY_STYLES.length; i++) {
+      for (let j = i + 1; j < SWIRL_CHOREOGRAPHY_STYLES.length; j++) {
+        const a = traces.get(SWIRL_CHOREOGRAPHY_STYLES[i])!;
+        const b = traces.get(SWIRL_CHOREOGRAPHY_STYLES[j])!;
+        const totalDist = a.reduce(
+          (acc, f, idx) => acc + Math.hypot(f.bladeX - b[idx].bladeX, f.bladeY - b[idx].bladeY),
+          0,
+        );
+        expect(totalDist).toBeGreaterThan(2.0);
+      }
+    }
+
+    // 2. Verify automatic selection never repeats back-to-back and visits all 5 styles across 15 runs
+    const autoEngine = new SlabEngine();
+    autoEngine.mount(createHeadlessCanvas(), { surfaceColor: '#EFECE6', autoResize: false });
+    const seenSequence: SwirlChoreographyStyle[] = [];
+    for (let run = 0; run < 15; run++) {
+      autoEngine.clear({ recordSnapshot: false, clearHistory: true });
+      autoEngine.setTargetColor(target);
+      autoEngine.dropDab(yellow, 0.4, 0.5);
+      autoEngine.dropDab(blue, 0.6, 0.5);
+      let usedStyle: SwirlChoreographyStyle | undefined;
+      await autoEngine.animateSwirlMix(AUTO_MIX_SWIRL_DURATION_MS, (f) => {
+        usedStyle = f.style;
+      });
+      expect(usedStyle).toBeDefined();
+      expect(autoEngine.isBlended()).toBe(true);
+      if (seenSequence.length > 0) {
+        expect(usedStyle).not.toBe(seenSequence[seenSequence.length - 1]);
+      }
+      seenSequence.push(usedStyle!);
+    }
+    expect(new Set(seenSequence).size).toBe(SWIRL_CHOREOGRAPHY_STYLES.length);
+    autoEngine.destroy();
   });
 });

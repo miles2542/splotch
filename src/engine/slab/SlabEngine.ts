@@ -23,6 +23,8 @@ import type {
   SlabMountOptions,
   SlabRenderer,
   SlabRendererSnapshot,
+  SwirlChoreographyStyle,
+  SwirlMixOptions,
   SwirlReplayFrame,
 } from './types';
 import { WebGLSlabRenderer } from './webglRenderer';
@@ -31,8 +33,15 @@ export const MAX_SLAB_DPR = 2;
 export const DAB_BOUND_MIN = 0.14;
 export const DAB_BOUND_MAX = 0.86;
 export const DEFAULT_SWIRL_DURATION_MS = 2100;
-export const AUTO_MIX_SWIRL_DURATION_MS = 880;
+export const AUTO_MIX_SWIRL_DURATION_MS = 680;
 export const MAX_SLAB_SNAPSHOTS = 12;
+export const SWIRL_CHOREOGRAPHY_STYLES: readonly SwirlChoreographyStyle[] = [
+  'figure8',
+  'crisscross',
+  'gather_spiral',
+  'ribbon_butter',
+  'clover_whisk',
+] as const;
 
 const DEFAULT_SURFACE_HEX = '#EFECE6';
 const DEFAULT_BLADE_WIDTH = 0.125;
@@ -80,6 +89,8 @@ interface SlabSnapshot {
 
 interface SwirlAnimState {
   kind: 'swirl';
+  style: SwirlChoreographyStyle;
+  isLongDemo: boolean;
   startMs: number;
   durationMs: number;
   cx: number;
@@ -90,6 +101,7 @@ interface SwirlAnimState {
   direction: 1 | -1;
   phaseOffset: number;
   tiltOffset: number;
+  wobbleSeed: number;
   lastX: number;
   lastY: number;
   lastMs: number;
@@ -167,6 +179,8 @@ export class SlabEngine {
   private dirty = false;
   private snapshots: SlabSnapshot[] = [];
   private swirlInvocation = 0;
+  private lastAutoMixStyle: SwirlChoreographyStyle | null = null;
+  private swirlStyleBag: SwirlChoreographyStyle[] = [];
 
   mount(canvas: HTMLCanvasElement, options: SlabMountOptions = {}): void {
     this.destroy();
@@ -514,13 +528,15 @@ export class SlabEngine {
   }
 
   /**
-   * Programmatically animates the palette knife along multi-pass sweeping figure-8
-   * and spiral fold arcs across the active dab cluster, visibly marbling and blending
-   * into the target color.
+   * Programmatically animates the palette knife along organic mixing choreography
+   * across the active dab cluster, visibly marbling and blending into the target color.
+   * Short Auto-Mix runs cycle across 5 non-repeating knife styles; long Watch Optimal
+   * runs (>1200ms) preserve the full multi-pass figure-8 demonstration.
    */
   animateSwirlMix(
     durationMs = DEFAULT_SWIRL_DURATION_MS,
     onFrame?: (frame: SwirlReplayFrame) => void,
+    options?: SwirlMixOptions,
   ): Promise<void> {
     this.cancelSwirlMix();
     if (this.totalVolume <= VOLUME_EPSILON) {
@@ -552,13 +568,33 @@ export class SlabEngine {
 
     const startMs = this.nowMs();
     const safeDuration = Math.max(180, durationMs);
+    const isLongDemo = safeDuration > 1200;
     const inv = this.swirlInvocation++;
-    const direction: 1 | -1 = inv % 2 === 0 ? 1 : -1;
-    const phaseOffset = ((inv * 1.18) % (Math.PI * 2));
-    const tiltOffset = ((inv % 5) - 2) * 0.19;
-    const loops = safeDuration <= 1200 ? 2.35 + (inv % 3) * 0.14 : 3.25;
+    const style: SwirlChoreographyStyle =
+      options?.style ?? (isLongDemo ? 'figure8' : this.pickNextAutoMixStyle());
+    const handSign: 1 | -1 = this.handedness === 'left' ? -1 : 1;
+    const direction: 1 | -1 = inv % 2 === 0 ? handSign : (handSign === 1 ? -1 : 1);
+    const phaseOffset = (inv * 1.18 + (handSign < 0 ? 0.52 : 0)) % (Math.PI * 2);
+    const tiltOffset = isLongDemo
+      ? ((inv % 5) - 2) * 0.19
+      : handSign * 0.18 + ((inv % 5) - 2) * 0.17;
+    const loops = isLongDemo ? 3.25 : 2.15 + (inv % 3) * 0.14;
+    const wobbleSeed = isLongDemo ? 0 : ((inv * 2.17 + 0.63) % (Math.PI * 2));
 
-    const startPt = this.evalSwirlPoint(0, cx, cy, rx, ry, loops, direction, phaseOffset, tiltOffset);
+    const startPt = this.evalSwirlPoint(
+      0,
+      cx,
+      cy,
+      rx,
+      ry,
+      style,
+      isLongDemo,
+      loops,
+      direction,
+      phaseOffset,
+      tiltOffset,
+      wobbleSeed,
+    );
 
     // Deterministic synchronous execution in headless/Node environments
     if (typeof requestAnimationFrame !== 'function') {
@@ -568,14 +604,27 @@ export class SlabEngine {
       const stepDtSec = safeDuration / 1000 / steps;
       for (let i = 1; i <= steps; i++) {
         const rawT = i / steps;
-        const pathT = this.easeSwirlPath(rawT);
-        const pt = this.evalSwirlPoint(pathT, cx, cy, rx, ry, loops, direction, phaseOffset, tiltOffset);
+        const pathT = this.easeSwirlPath(rawT, style);
+        const pt = this.evalSwirlPoint(
+          pathT,
+          cx,
+          cy,
+          rx,
+          ry,
+          style,
+          isLongDemo,
+          loops,
+          direction,
+          phaseOffset,
+          tiltOffset,
+          wobbleSeed,
+        );
         const dx = pt.x - prevX;
         const dy = pt.y - prevY;
         const dist = Math.hypot(dx, dy);
-        const angle = Math.atan2(dy, dx);
+        const angle = dist > 1e-5 ? Math.atan2(dy, dx) : 0;
         const speed = clamp((dist / Math.max(0.008, stepDtSec)) * 0.85, 0.08, 1.45);
-        const pressure = 0.72 + 0.46 * Math.sin(rawT * Math.PI);
+        const pressure = this.evalSwirlPressure(rawT, style);
         this.strokeSegment(prevX, prevY, pt.x, pt.y, pressure);
         onFrame?.({
           progress: rawT,
@@ -586,6 +635,7 @@ export class SlabEngine {
           blendProgress: this.blendProgress,
           isBlended: this.blended,
           knifeTipRgb: this.getKnifeTipColor(),
+          style,
         });
         prevX = pt.x;
         prevY = pt.y;
@@ -597,6 +647,8 @@ export class SlabEngine {
     return new Promise<void>((resolve) => {
       this.activeAnim = {
         kind: 'swirl',
+        style,
+        isLongDemo,
         startMs,
         durationMs: safeDuration,
         cx,
@@ -607,6 +659,7 @@ export class SlabEngine {
         direction,
         phaseOffset,
         tiltOffset,
+        wobbleSeed,
         lastX: startPt.x,
         lastY: startPt.y,
         lastMs: startMs,
@@ -615,6 +668,10 @@ export class SlabEngine {
       };
       this.scheduleLoop();
     });
+  }
+
+  getLastSwirlStyle(): SwirlChoreographyStyle | null {
+    return this.lastAutoMixStyle;
   }
 
   cancelSwirlMix(): void {
@@ -901,11 +958,97 @@ export class SlabEngine {
     }
   }
 
-  private easeSwirlPath(rawT: number): number {
+  private pickNextAutoMixStyle(): SwirlChoreographyStyle {
+    if (this.swirlStyleBag.length === 0) {
+      const bag = [...SWIRL_CHOREOGRAPHY_STYLES];
+      for (let i = bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = bag[i];
+        bag[i] = bag[j];
+        bag[j] = tmp;
+      }
+      if (this.lastAutoMixStyle !== null && bag[bag.length - 1] === this.lastAutoMixStyle) {
+        const swapIdx = 0;
+        const tmp = bag[bag.length - 1];
+        bag[bag.length - 1] = bag[swapIdx];
+        bag[swapIdx] = tmp;
+      }
+      this.swirlStyleBag = bag;
+    }
+    const next = this.swirlStyleBag.pop()!;
+    this.lastAutoMixStyle = next;
+    return next;
+  }
+
+  private easeSwirlPath(rawT: number, style: SwirlChoreographyStyle = 'figure8'): number {
     const t = clamp(rawT, 0, 1);
     const smooth = t * t * (3 - 2 * t);
-    // Gentle blade touch-down -> brisk sweeping mid-fold -> feathered lift-off
-    return 0.22 * t + 0.78 * smooth;
+    switch (style) {
+      case 'crisscross':
+        return 0.30 * t + 0.70 * smooth;
+      case 'gather_spiral':
+        return 0.45 * Math.pow(t, 0.86) + 0.55 * smooth;
+      case 'ribbon_butter':
+        return 0.28 * t + 0.72 * smooth;
+      case 'clover_whisk': {
+        const base = 0.24 * t + 0.76 * smooth;
+        const burst = 0.022 * Math.sin(t * Math.PI * 6) * Math.sin(t * Math.PI);
+        return clamp(base + burst, 0, 1);
+      }
+      case 'figure8':
+      default:
+        // Gentle blade touch-down -> brisk sweeping mid-fold -> feathered lift-off
+        return 0.22 * t + 0.78 * smooth;
+    }
+  }
+
+  private evalSwirlPressure(rawT: number, style: SwirlChoreographyStyle): number {
+    const t = clamp(rawT, 0, 1);
+    const arch = Math.sin(t * Math.PI);
+    switch (style) {
+      case 'crisscross':
+        return 0.82 + 0.44 * arch;
+      case 'gather_spiral':
+        return 0.78 + 0.42 * Math.pow(1 - t, 0.45) * arch;
+      case 'ribbon_butter':
+        return 0.84 + 0.38 * arch;
+      case 'clover_whisk':
+        return 0.74 + 0.44 * arch + 0.08 * Math.abs(Math.sin(t * Math.PI * 3));
+      case 'figure8':
+      default:
+        return 0.72 + 0.46 * arch;
+    }
+  }
+
+  private evalCatmullRom2D(
+    pts: readonly (readonly [number, number])[],
+    u: number,
+  ): { x: number; y: number } {
+    const n = pts.length - 1;
+    const scaled = clamp(u, 0, 1) * n;
+    const i = Math.min(n - 1, Math.floor(scaled));
+    const s = scaled - i;
+    const s2 = s * s;
+    const s3 = s2 * s;
+
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(n, i + 2)];
+
+    const x =
+      0.5 *
+      (2 * p1[0] +
+        (-p0[0] + p2[0]) * s +
+        (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * s2 +
+        (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * s3);
+    const y =
+      0.5 *
+      (2 * p1[1] +
+        (-p0[1] + p2[1]) * s +
+        (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * s2 +
+        (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * s3);
+    return { x, y };
   }
 
   private evalSwirlPoint(
@@ -914,29 +1057,114 @@ export class SlabEngine {
     cy: number,
     rx: number,
     ry: number,
+    style: SwirlChoreographyStyle = 'figure8',
+    isLongDemo = false,
     loops = 3.25,
     direction: 1 | -1 = 1,
     phaseOffset = 0,
     tiltOffset = 0,
+    wobbleSeed = 0,
   ): { x: number; y: number } {
-    // Multi-pass precessing figure-8 transitioning smoothly into a tightening inward spiral fold
-    const theta = phaseOffset + direction * t * Math.PI * 2 * loops;
-    const precess = tiltOffset + direction * t * Math.PI * 0.85;
-    const foldBlend = t * t * (3 - 2 * t);
-    const envelope = 1.0 - 0.62 * Math.pow(t, 1.6);
+    let rawX = 0;
+    let rawY = 0;
+    let rotAngle = tiltOffset;
 
-    const fig8X = Math.sin(theta) * rx;
-    const fig8Y = Math.sin(theta * 2) * ry * 0.92;
-    const spiralX = Math.cos(theta) * rx * 0.92;
-    const spiralY = Math.sin(theta) * ry * 0.92;
+    switch (style) {
+      case 'crisscross': {
+        // 3 brisk diagonal/cross-axis knife-edge folds finishing with a smoothing crescent sweep
+        const waypoints: readonly (readonly [number, number])[] = [
+          [-0.95 * direction, -0.82],
+          [0.0, 0.0],
+          [0.95 * direction, 0.80],
+          [0.88 * direction, -0.82],
+          [0.0, 0.0],
+          [-0.92 * direction, 0.80],
+          [-0.90 * direction, -0.06],
+          [0.86 * direction, 0.06],
+          [0.48 * direction, -0.52],
+          [-0.36 * direction, -0.44],
+          [-0.32 * direction, 0.24],
+          [0.04 * direction, 0.02],
+        ];
+        const pt = this.evalCatmullRom2D(waypoints, t);
+        rawX = pt.x * rx;
+        rawY = pt.y * ry;
+        rotAngle = tiltOffset * 0.7;
+        break;
+      }
 
-    const rawX = (fig8X * (1 - foldBlend * 0.68) + spiralX * (foldBlend * 0.68)) * envelope;
-    const rawY = (fig8Y * (1 - foldBlend * 0.68) + spiralY * (foldBlend * 0.68)) * envelope;
+      case 'gather_spiral': {
+        // Broad outer rim sweep gathering paint inward toward the middle like scraping a palette clean
+        const turns = 2.65;
+        const theta = phaseOffset + direction * t * Math.PI * 2 * turns;
+        const radial = 1.12 * Math.pow(1 - 0.88 * t, 0.82);
+        const scoop = 1 + 0.1 * Math.sin(theta * 2) * (1 - t);
+        rawX = Math.cos(theta) * rx * radial * scoop;
+        rawY = Math.sin(theta) * ry * radial * scoop;
+        rotAngle = tiltOffset;
+        break;
+      }
 
-    const cosP = Math.cos(precess);
-    const sinP = Math.sin(precess);
-    const x = clamp(cx + rawX * cosP - rawY * sinP, 0.08, 0.92);
-    const y = clamp(cy + rawX * sinP + rawY * cosP, 0.08, 0.92);
+      case 'ribbon_butter': {
+        // Serpentine back-and-forth spreading strokes ending with a continuous soft circular finish
+        const split = 0.76;
+        if (t <= split) {
+          const u = t / split;
+          rawX = Math.sin(u * Math.PI * 4) * rx * 1.04 * direction;
+          rawY = (-0.86 + 1.66 * u + 0.14 * Math.sin(u * Math.PI * 8)) * ry;
+        } else {
+          const v = (t - split) / (1 - split);
+          const smoothV = v * v * (3 - 2 * v);
+          const finishAngle = Math.PI * 0.5 - direction * v * Math.PI * 1.45;
+          const finishR = 0.80 * (1 - 0.84 * smoothV);
+          rawX = Math.cos(finishAngle) * rx * finishR;
+          rawY = Math.sin(finishAngle) * ry * finishR;
+        }
+        rotAngle = tiltOffset * 0.85;
+        break;
+      }
+
+      case 'clover_whisk': {
+        // Playful 3-petal rosette fold with crisp feathered center lift
+        const theta = phaseOffset + direction * t * Math.PI * 3.0;
+        const petalWave = Math.cos(3 * (theta - phaseOffset));
+        const rBase = 0.36 + 0.72 * petalWave;
+        const liftFade = t > 0.80 ? 1 - Math.pow((t - 0.80) / 0.20, 1.5) * 0.92 : 1.0;
+        rawX = Math.cos(theta) * rx * rBase * liftFade;
+        rawY = Math.sin(theta) * ry * rBase * liftFade;
+        rotAngle = tiltOffset + direction * t * Math.PI * 0.28;
+        break;
+      }
+
+      case 'figure8':
+      default: {
+        // Multi-pass precessing figure-8 transitioning smoothly into a tightening inward spiral fold
+        const theta = phaseOffset + direction * t * Math.PI * 2 * loops;
+        rotAngle = tiltOffset + direction * t * Math.PI * (isLongDemo ? 0.85 : 0.72);
+        const foldBlend = t * t * (3 - 2 * t);
+        const envelope = 1.0 - 0.62 * Math.pow(t, 1.6);
+
+        const fig8X = Math.sin(theta) * rx;
+        const fig8Y = Math.sin(theta * 2) * ry * 0.92;
+        const spiralX = Math.cos(theta) * rx * 0.92;
+        const spiralY = Math.sin(theta) * ry * 0.92;
+
+        rawX = (fig8X * (1 - foldBlend * 0.68) + spiralX * (foldBlend * 0.68)) * envelope;
+        rawY = (fig8Y * (1 - foldBlend * 0.68) + spiralY * (foldBlend * 0.68)) * envelope;
+        break;
+      }
+    }
+
+    const cosP = Math.cos(rotAngle);
+    const sinP = Math.sin(rotAngle);
+
+    // Subtle organic wrist micro-wobble (fades to 0 at start & end; disabled for Watch Optimal)
+    const wobbleEnv = isLongDemo ? 0 : Math.sin(t * Math.PI);
+    const wobbleX = Math.sin(t * 21.5 + wobbleSeed) * 0.010 * wobbleEnv;
+    const wobbleY = Math.cos(t * 17.3 + wobbleSeed * 1.37) * 0.010 * wobbleEnv;
+
+    const x = clamp(cx + rawX * cosP - rawY * sinP + wobbleX, 0.08, 0.92);
+    const y = clamp(cy + rawX * sinP + rawY * cosP + wobbleY, 0.08, 0.92);
     return { x, y };
   }
 
@@ -1130,17 +1358,20 @@ export class SlabEngine {
       const rawT = clamp(elapsed / anim.durationMs, 0, 1);
 
       if (anim.kind === 'swirl') {
-        const pathT = this.easeSwirlPath(rawT);
+        const pathT = this.easeSwirlPath(rawT, anim.style);
         const pt = this.evalSwirlPoint(
           pathT,
           anim.cx,
           anim.cy,
           anim.rx,
           anim.ry,
+          anim.style,
+          anim.isLongDemo,
           anim.loops,
           anim.direction,
           anim.phaseOffset,
           anim.tiltOffset,
+          anim.wobbleSeed,
         );
         const dx = pt.x - anim.lastX;
         const dy = pt.y - anim.lastY;
@@ -1148,7 +1379,7 @@ export class SlabEngine {
         const dtSec = Math.max(0.008, (now - anim.lastMs) / 1000);
         const speed = clamp((dist / dtSec) * 0.85, 0.08, 1.45);
         const angle = dist > 1e-5 ? Math.atan2(dy, dx) : 0;
-        const pressure = 0.72 + 0.46 * Math.sin(rawT * Math.PI);
+        const pressure = this.evalSwirlPressure(rawT, anim.style);
         this.strokeSegment(anim.lastX, anim.lastY, pt.x, pt.y, pressure);
         anim.lastX = pt.x;
         anim.lastY = pt.y;
@@ -1163,6 +1394,7 @@ export class SlabEngine {
           blendProgress: this.blendProgress,
           isBlended: this.blended,
           knifeTipRgb: this.getKnifeTipColor(),
+          style: anim.style,
         });
 
         if (rawT >= 1) {

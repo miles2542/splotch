@@ -79,6 +79,18 @@ export interface BlendState {
   readonly p98Spread: number;
 }
 
+export type SwirlChoreographyStyle =
+  | 'figure8'
+  | 'crisscross'
+  | 'gather_spiral'
+  | 'ribbon_butter'
+  | 'clover_whisk';
+
+export interface SwirlMixOptions {
+  /** Force a specific choreography style (e.g. Watch Optimal demo or deterministic tests). */
+  readonly style?: SwirlChoreographyStyle;
+}
+
 export interface SwirlReplayFrame {
   readonly progress: number;
   readonly bladeX: number;
@@ -88,6 +100,7 @@ export interface SwirlReplayFrame {
   readonly blendProgress: number;
   readonly isBlended: boolean;
   readonly knifeTipRgb: RgbTuple;
+  readonly style?: SwirlChoreographyStyle;
 }
 
 export interface SlabMountOptions {

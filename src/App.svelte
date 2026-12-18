@@ -428,7 +428,7 @@
     audioBridge.onKnifeStart();
 
     let lastAudioMs = 0;
-    const swirlDurationMs = prefersReducedMotion() ? 260 : AUTO_MIX_SWIRL_DURATION_MS;
+    const swirlDurationMs = prefersReducedMotion() ? 220 : AUTO_MIX_SWIRL_DURATION_MS;
 
     void slab
       .animateSwirlMix(swirlDurationMs, (frame) => {
@@ -629,16 +629,20 @@
         const swirlDurationMs = prefersReducedMotion() ? 480 : 2100;
 
         void slab
-          .animateSwirlMix(swirlDurationMs, (frame) => {
-            if (myToken !== replayToken) return;
-            replayKnifePose = frame;
-            isBlended = frame.isBlended;
-            const now = performance.now();
-            if (now - lastAudioMs >= 65) {
-              lastAudioMs = now;
-              audioBridge.onKnifeMove(0.52, true);
-            }
-          })
+          .animateSwirlMix(
+            swirlDurationMs,
+            (frame) => {
+              if (myToken !== replayToken) return;
+              replayKnifePose = frame;
+              isBlended = frame.isBlended;
+              const now = performance.now();
+              if (now - lastAudioMs >= 65) {
+                lastAudioMs = now;
+                audioBridge.onKnifeMove(0.52, true);
+              }
+            },
+            { style: 'figure8' },
+          )
           .then(() => {
             if (myToken !== replayToken) return;
             replayKnifePose = null;

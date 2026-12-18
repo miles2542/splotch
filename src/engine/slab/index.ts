@@ -15,6 +15,7 @@ export {
   DAB_BOUND_MAX,
   DEFAULT_SWIRL_DURATION_MS,
   AUTO_MIX_SWIRL_DURATION_MS,
+  SWIRL_CHOREOGRAPHY_STYLES,
   MAX_SLAB_SNAPSHOTS,
 } from './SlabEngine';
 export { WebGLSlabRenderer } from './webglRenderer';
