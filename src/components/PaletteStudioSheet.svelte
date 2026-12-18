@@ -176,27 +176,56 @@
     }
   }
 
+  const IMAGE_FILE_EXT_RE = /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i;
+
   async function loadPhotoFile(file: File) {
-    if (!file.type.startsWith('image/')) {
+    const looksLikeImage =
+      file.type.startsWith('image/') ||
+      (file.type === '' && IMAGE_FILE_EXT_RE.test(file.name));
+    if (!looksLikeImage) {
       photoError = 'Please choose an image file (JPG, PNG, or WebP).';
       return;
     }
     photoError = null;
 
-    const objectUrl = URL.createObjectURL(file);
+    const maxW = 384;
+    const maxH = 236;
+    let objectUrl: string | null = null;
+    let bitmap: ImageBitmap | null = null;
     try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('Could not decode image'));
-        el.src = objectUrl;
-      });
+      let source: CanvasImageSource;
+      let srcW: number;
+      let srcH: number;
 
-      const maxW = 384;
-      const maxH = 236;
-      const scale = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight, 1);
-      const drawW = Math.max(1, Math.round(img.naturalWidth * scale));
-      const drawH = Math.max(1, Math.round(img.naturalHeight * scale));
+      if (typeof createImageBitmap === 'function') {
+        // Pre-scale via createImageBitmap when supported to avoid iOS Safari 16.7MP canvas/decode pressure on 48MP photos.
+        bitmap = await createImageBitmap(file, {
+          resizeWidth: maxW * 2,
+          resizeQuality: 'medium',
+        }).catch(() => createImageBitmap(file));
+        source = bitmap;
+        srcW = bitmap.width;
+        srcH = bitmap.height;
+      } else {
+        objectUrl = URL.createObjectURL(file);
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Could not decode image'));
+          el.src = objectUrl!;
+        });
+        source = img;
+        srcW = img.naturalWidth;
+        srcH = img.naturalHeight;
+      }
+
+      if (srcW <= 0 || srcH <= 0) {
+        throw new Error('Empty image dimensions');
+      }
+
+      const scale = Math.min(maxW / srcW, maxH / srcH, 1);
+      const drawW = Math.max(1, Math.round(srcW * scale));
+      const drawH = Math.max(1, Math.round(srcH * scale));
 
       photoWidth = drawW;
       photoHeight = drawH;
@@ -211,7 +240,7 @@
       if (!ctx) return;
 
       ctx.clearRect(0, 0, drawW, drawH);
-      ctx.drawImage(img, 0, 0, drawW, drawH);
+      ctx.drawImage(source, 0, 0, drawW, drawH);
       photoImageData = ctx.getImageData(0, 0, drawW, drawH);
 
       photoPalette = extractDominantPhotoColors(photoImageData.data, drawW, drawH, 5);
@@ -221,7 +250,8 @@
     } catch {
       photoError = 'Could not read that photo. Try another image from your device.';
     } finally {
-      URL.revokeObjectURL(objectUrl);
+      bitmap?.close?.();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     }
   }
 
@@ -318,7 +348,11 @@
     if (!canvas) return;
     ev.preventDefault();
     activePointerId = ev.pointerId;
-    canvas.setPointerCapture(ev.pointerId);
+    try {
+      canvas.setPointerCapture?.(ev.pointerId);
+    } catch {
+      // Ignore iOS Safari setPointerCapture errors on rapidly canceled touches.
+    }
     isLoupeActive = true;
     sampleFromPointerEvent(ev, false);
   }
@@ -329,12 +363,16 @@
     sampleFromPointerEvent(ev, false);
   }
 
+  function clearPhotoPointer() {
+    activePointerId = null;
+    isLoupeActive = false;
+  }
+
   function handlePhotoPointerUp(ev: PointerEvent) {
     if (activePointerId !== ev.pointerId) return;
     ev.preventDefault();
     sampleFromPointerEvent(ev, true);
-    activePointerId = null;
-    isLoupeActive = false;
+    clearPhotoPointer();
   }
 
   function gamutDotColor(tier: GamutCeilingReport['tier']): string {
@@ -362,10 +400,19 @@
     if (closeTimer) clearTimeout(closeTimer);
     if (pickDebounceTimer) clearTimeout(pickDebounceTimer);
     if (photoDebounceTimer) clearTimeout(photoDebounceTimer);
+    if (photoCanvasEl) {
+      photoCanvasEl.width = 0;
+      photoCanvasEl.height = 0;
+    }
+    if (loupeCanvasEl) {
+      loupeCanvasEl.width = 0;
+      loupeCanvasEl.height = 0;
+    }
+    photoImageData = null;
   });
 </script>
 
-<svelte:window onkeydown={handleWindowKeyDown} />
+<svelte:window onkeydown={handleWindowKeyDown} onblur={clearPhotoPointer} />
 
 <div
   class="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
@@ -808,6 +855,7 @@
                   onpointermove={handlePhotoPointerMove}
                   onpointerup={handlePhotoPointerUp}
                   onpointercancel={handlePhotoPointerUp}
+                  onlostpointercapture={handlePhotoPointerUp}
                 ></canvas>
 
                 <!-- Crosshair Reticle -->

@@ -125,7 +125,9 @@
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
+        ta.focus();
         ta.select();
+        ta.setSelectionRange(0, inspection.hex.length);
         document.execCommand('copy');
         document.body.removeChild(ta);
         ok = true;

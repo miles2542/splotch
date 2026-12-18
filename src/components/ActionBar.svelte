@@ -55,7 +55,11 @@
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
     if (activeUndoPointerId !== null) return;
     activeUndoPointerId = ev.pointerId;
-    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    try {
+      (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    } catch {
+      // Ignore iOS Safari setPointerCapture errors on rapidly canceled touches.
+    }
     didTriggerClear = false;
     holdingUndo = true;
     holdStartMs = performance.now();
@@ -97,7 +101,16 @@
       onUndo();
     }
   }
+
+  function handleVisibilityChange() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      stopHoldTimer();
+    }
+  }
 </script>
+
+<svelte:window onblur={stopHoldTimer} />
+<svelte:document onvisibilitychange={handleVisibilityChange} />
 
 <footer
   data-tour-target="action-bar"

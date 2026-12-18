@@ -671,4 +671,75 @@ describe('volume slider, studio output boost & vibration toggle', () => {
     expect(nativeVibrate).toHaveBeenCalledWith(12);
     reloaded.destroy();
   });
+
+  it('recovers safely from iOS interrupted AudioContext on touchend/pageshow and never throws when resume or graph init fails', () => {
+    const docListeners = new Map<string, Set<EventListener>>();
+    const winListeners = new Map<string, Set<EventListener>>();
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: vi.fn((ev: string, fn: EventListener) => {
+        if (!docListeners.has(ev)) docListeners.set(ev, new Set());
+        docListeners.get(ev)!.add(fn);
+      }),
+      removeEventListener: vi.fn((ev: string, fn: EventListener) => {
+        docListeners.get(ev)?.delete(fn);
+      }),
+    });
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn((ev: string, fn: EventListener) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+        winListeners.get(ev)!.add(fn);
+      }),
+      removeEventListener: vi.fn((ev: string, fn: EventListener) => {
+        winListeners.get(ev)?.delete(fn);
+      }),
+    });
+
+    try {
+      const engine = new AudioEngine({
+        audioContextCtor: MockAudioContext as unknown as AudioContextConstructor,
+        storage: null,
+        vibrate: null,
+      });
+      expect(engine.unlock()).toBe(true);
+      const ctx = MockAudioContext.instances.at(-1)!;
+      ctx.resume.mockClear();
+
+      // Simulate iOS Safari Control Center / phone call interruption
+      ctx.state = 'interrupted';
+      for (const fn of docListeners.get('touchend') ?? []) fn({} as Event);
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+      // Simulate iOS BFCache pageshow while still interrupted + synchronous throw from resume()
+      ctx.state = 'interrupted';
+      ctx.resume.mockImplementationOnce(() => {
+        throw new Error('NotAllowedError');
+      });
+      expect(() => {
+        for (const fn of winListeners.get('pageshow') ?? []) fn({} as Event);
+      }).not.toThrow();
+
+      engine.destroy();
+      expect(docListeners.get('touchend')?.size ?? 0).toBe(0);
+      expect(winListeners.get('pageshow')?.size ?? 0).toBe(0);
+
+      // AudioContext whose createGain throws must fail cleanly without leaving half-initialized state
+      class BrokenGraphAudioContext {
+        state = 'suspended';
+        createGain() {
+          throw new Error('InvalidStateError');
+        }
+      }
+      const brokenEngine = new AudioEngine({
+        audioContextCtor: BrokenGraphAudioContext as unknown as AudioContextConstructor,
+        storage: null,
+        vibrate: null,
+      });
+      expect(() => brokenEngine.unlock()).not.toThrow();
+      expect(brokenEngine.unlock()).toBe(false);
+      brokenEngine.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

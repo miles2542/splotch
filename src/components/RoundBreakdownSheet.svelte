@@ -311,7 +311,11 @@
 
     if (onHandle) {
       isDragging = true;
-      sheetEl?.setPointerCapture?.(ev.pointerId);
+      try {
+        sheetEl?.setPointerCapture?.(ev.pointerId);
+      } catch {
+        // Ignore iOS Safari setPointerCapture errors on rapidly canceled touches.
+      }
     }
   }
 
@@ -340,7 +344,11 @@
       dragStartTime = performance.now();
       lastY = ev.clientY;
       lastTime = dragStartTime;
-      sheetEl.setPointerCapture?.(ev.pointerId);
+      try {
+        sheetEl.setPointerCapture?.(ev.pointerId);
+      } catch {
+        // Ignore iOS Safari setPointerCapture errors on rapidly canceled touches.
+      }
     }
 
     const dy = ev.clientY - dragStartY;
@@ -356,6 +364,16 @@
       const progress = Math.min(1, dy / (h * 0.85));
       backdropEl.style.opacity = String(Math.max(0.12, 1 - progress * 0.85));
     }
+  }
+
+  function resetSheetDrag() {
+    if (dragPointerId === null && !isDragging) return;
+    dragPointerId = null;
+    startedOnHandle = false;
+    isDragging = false;
+    currentDy = 0;
+    if (sheetEl) sheetEl.style.transform = '';
+    if (backdropEl) backdropEl.style.opacity = '';
   }
 
   function handleSheetPointerEnd(ev: PointerEvent) {
@@ -401,7 +419,9 @@
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
+      ta.setSelectionRange(0, text.length);
       document.execCommand('copy');
       document.body.removeChild(ta);
       return true;
@@ -503,7 +523,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleWindowKeyDown} />
+<svelte:window onkeydown={handleWindowKeyDown} onblur={resetSheetDrag} />
 
 <div class="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
   <!-- Backdrop -->

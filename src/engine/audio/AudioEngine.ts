@@ -235,24 +235,28 @@ export class AudioEngine {
       if (!this.audioContextCtor) return false;
       try {
         this.ctx = new this.audioContextCtor({ latencyHint: 'interactive' });
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = this.computeEffectiveMasterGain();
+
+        this.compressor = this.ctx.createDynamicsCompressor();
+        this.compressor.threshold.value = -6;
+        this.compressor.knee.value = 10;
+        this.compressor.ratio.value = 8;
+        this.compressor.attack.value = 0.002;
+        this.compressor.release.value = 0.1;
+
+        this.masterGain.connect(this.compressor);
+        this.compressor.connect(this.ctx.destination);
+
+        this.pinkNoiseBuffer = createPinkNoiseBuffer(this.ctx, 3);
       } catch {
+        this.ctx = null;
+        this.masterGain = null;
+        this.compressor = null;
+        this.pinkNoiseBuffer = null;
         return false;
       }
 
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.computeEffectiveMasterGain();
-
-      this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -6;
-      this.compressor.knee.value = 10;
-      this.compressor.ratio.value = 8;
-      this.compressor.attack.value = 0.002;
-      this.compressor.release.value = 0.1;
-
-      this.masterGain.connect(this.compressor);
-      this.compressor.connect(this.ctx.destination);
-
-      this.pinkNoiseBuffer = createPinkNoiseBuffer(this.ctx, 3);
       this.attachLifecycleListeners();
       this.triggerSilentUnlockPulse(this.ctx);
     }
@@ -452,7 +456,11 @@ export class AudioEngine {
     // Covers both standard 'suspended' and iOS Safari's non-standard 'interrupted' state.
     const state = this.ctx.state as string;
     if (state !== 'running' && state !== 'closed' && typeof this.ctx.resume === 'function') {
-      void Promise.resolve(this.ctx.resume()).catch(() => {});
+      try {
+        void Promise.resolve(this.ctx.resume()).catch(() => {});
+      } catch {
+        // Ignore synchronous resume errors on restricted iOS Safari contexts.
+      }
     }
   }
 
@@ -557,6 +565,10 @@ export class AudioEngine {
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     document.addEventListener('pointerdown', this.onUserGesture, { passive: true });
     document.addEventListener('touchstart', this.onUserGesture, { passive: true });
+    document.addEventListener('touchend', this.onUserGesture, { passive: true });
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', this.onUserGesture);
+    }
   }
 
   private detachLifecycleListeners(): void {
@@ -565,6 +577,10 @@ export class AudioEngine {
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     document.removeEventListener('pointerdown', this.onUserGesture);
     document.removeEventListener('touchstart', this.onUserGesture);
+    document.removeEventListener('touchend', this.onUserGesture);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pageshow', this.onUserGesture);
+    }
   }
 
   private readPersistedBoolean(key: string): boolean | null {

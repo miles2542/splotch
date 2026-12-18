@@ -143,7 +143,11 @@
   function handleResetPointerDown(ev: PointerEvent) {
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
     resetHoldPointerId = ev.pointerId;
-    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    try {
+      (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    } catch {
+      // Ignore iOS Safari setPointerCapture errors on rapidly canceled touches.
+    }
     startResetHold();
   }
 
@@ -238,11 +242,12 @@
       } else if (typeof document !== 'undefined') {
         const ta = document.createElement('textarea');
         ta.value = text;
-        ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
+        ta.focus();
         ta.select();
+        ta.setSelectionRange(0, text.length);
         document.execCommand('copy');
         document.body.removeChild(ta);
       }
@@ -319,7 +324,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleWindowKeyDown} />
+<svelte:window onkeydown={handleWindowKeyDown} onblur={stopResetHold} />
 
 <div
   class="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"

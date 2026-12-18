@@ -283,7 +283,11 @@
     if (isReplayingOptimal || isAutoMixing) return;
     if (activePointerId !== null) return;
     activePointerId = ev.pointerId;
-    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    try {
+      (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    } catch {
+      // iOS Safari can throw NotFoundError/InvalidStateError if pointer ends immediately.
+    }
 
     audioBridge.unlock();
     onFirstInteraction();
@@ -345,8 +349,8 @@
     knifeY = pose.handleY;
   }
 
-  function handlePointerEnd(ev: PointerEvent) {
-    if (activePointerId !== ev.pointerId) return;
+  function resetActivePointer() {
+    if (activePointerId === null) return;
     activePointerId = null;
     cachedRect = null;
     knifeDragging = false;
@@ -356,6 +360,17 @@
     onBlendedChange(state.isBlended);
     audioBridge.onKnifeEnd();
     scheduleKnifePark();
+  }
+
+  function handlePointerEnd(ev: PointerEvent) {
+    if (activePointerId !== ev.pointerId) return;
+    resetActivePointer();
+  }
+
+  function handleVisibilityChange() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      resetActivePointer();
+    }
   }
 
   // Knife outer pivot (rotates around handle grip at 0,0) and mirrored inner anchor alignment
@@ -384,6 +399,9 @@
     ev.preventDefault();
   }
 </script>
+
+<svelte:window onblur={resetActivePointer} />
+<svelte:document onvisibilitychange={handleVisibilityChange} />
 
 <div
   bind:this={containerEl}

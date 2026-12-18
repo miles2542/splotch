@@ -199,10 +199,10 @@ function loadSpriteData(url: string): Promise<LoadedSpriteData> {
     img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = () => {
+      const canvas = document.createElement('canvas');
       try {
         const width = img.naturalWidth || img.width;
         const height = img.naturalHeight || img.height;
-        const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -217,6 +217,9 @@ function loadSpriteData(url: string): Promise<LoadedSpriteData> {
         resolve({ width, height, rgba: imageData.data, stats });
       } catch (err) {
         reject(err);
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
       }
     };
     img.onerror = () => {
@@ -268,18 +271,23 @@ export function tintStudioSprite(
         sprite.stats,
       );
       const canvas = document.createElement('canvas');
-      canvas.width = sprite.width;
-      canvas.height = sprite.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('2D canvas context unavailable for tinted output');
+      try {
+        canvas.width = sprite.width;
+        canvas.height = sprite.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('2D canvas context unavailable for tinted output');
+        }
+        const outImage = new ImageData(new Uint8ClampedArray(tintedRgba), sprite.width, sprite.height);
+        ctx.putImageData(outImage, 0, 0);
+        const dataUrl = canvas.toDataURL('image/png');
+        tintedDataUrlCache.set(key, dataUrl);
+        tintedInFlightCache.delete(key);
+        return dataUrl;
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
       }
-      const outImage = new ImageData(new Uint8ClampedArray(tintedRgba), sprite.width, sprite.height);
-      ctx.putImageData(outImage, 0, 0);
-      const dataUrl = canvas.toDataURL('image/png');
-      tintedDataUrlCache.set(key, dataUrl);
-      tintedInFlightCache.delete(key);
-      return dataUrl;
     })
     .catch((err) => {
       tintedInFlightCache.delete(key);
