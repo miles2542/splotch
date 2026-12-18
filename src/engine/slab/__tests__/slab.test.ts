@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   addDab,
+  clearMix,
   createPigmentMix,
   hexToSRGB,
   mixPigmentsToHex,
@@ -8,6 +9,8 @@ import {
   PIGMENT_BY_ID,
   tossHalf as tossPigmentMixHalf,
   totalVolume,
+  undo as undoPigmentMix,
+  type PigmentId,
 } from '../../color';
 import {
   AUTO_MIX_SWIRL_DURATION_MS,
@@ -502,13 +505,14 @@ describe('SlabEngine', () => {
     expect(engine.getVolume()).toBeCloseTo(6, 6);
     expect(engine.isBlended()).toBe(true);
 
-    // Snapshot stack caps cleanly at MAX_SLAB_SNAPSHOTS (12)
+    // Logical undo stack stays 1-to-1 with every action while GPU snapshots cap at MAX_SLAB_SNAPSHOTS (12)
     engine.clear({ recordSnapshot: false, clearHistory: true });
     expect(engine.getSnapshotCount()).toBe(0);
     for (let i = 0; i < MAX_SLAB_SNAPSHOTS + 4; i++) {
       engine.dropDab(pigments[i % pigments.length]);
     }
-    expect(engine.getSnapshotCount()).toBe(MAX_SLAB_SNAPSHOTS);
+    expect(engine.getSnapshotCount()).toBe(MAX_SLAB_SNAPSHOTS + 4);
+    expect(engine.getGpuSnapshotCount()).toBeLessThanOrEqual(MAX_SLAB_SNAPSHOTS);
   });
 
   it('uses a 2100ms default duration and multi-pass swirl coverage in animateSwirlMix', async () => {
@@ -673,5 +677,257 @@ describe('SlabEngine', () => {
     }
     expect(new Set(seenSequence).size).toBe(SWIRL_CHOREOGRAPHY_STYLES.length);
     autoEngine.destroy();
+  });
+
+  it('maintains strict 1-to-1 LIFO Undo lockstep with PigmentMix across 15+ dabs, tossHalf, autoMix, clear, and undo back to empty', async () => {
+    const engine = new SlabEngine();
+    engine.mount(createHeadlessCanvas(), { surfaceColor: '#EFECE6', autoResize: false });
+
+    let mix = createPigmentMix('classic_10dab');
+    const sequence: PigmentId[] = [
+      'titanium_white',
+      'hansa_yellow',
+      'cadmium_red',
+      'ultramarine_blue',
+      'yellow_ochre',
+      'burnt_umber',
+      'quin_magenta',
+      'phthalo_blue',
+    ];
+
+    const recordDab = (pid: PigmentId) => {
+      mix = addDab(mix, pid, 1.0);
+      const hex = mixPigmentsToHex(mix);
+      engine.setTargetColor(hex ? hexToSRGB(hex) : null);
+      engine.dropDab(hexToSRGB(PIGMENT_BY_ID[pid].hex));
+    };
+
+    const recordToss = () => {
+      mix = tossPigmentMixHalf(mix);
+      const hex = mixPigmentsToHex(mix);
+      engine.setTargetColor(hex ? hexToSRGB(hex) : null);
+      engine.tossHalf();
+    };
+
+    const recordClear = () => {
+      mix = clearMix(mix);
+      engine.clear();
+    };
+
+    // Build a 17-action history (> MAX_SLAB_SNAPSHOTS = 12):
+    // 6 dabs -> Auto-Mix -> tossHalf -> 5 dabs -> Auto-Mix -> tossHalf -> 3 dabs -> clear -> 2 dabs
+    for (let i = 0; i < 6; i++) recordDab(sequence[i % sequence.length]);
+    await engine.animateSwirlMix(AUTO_MIX_SWIRL_DURATION_MS);
+    expect(engine.isBlended()).toBe(true);
+
+    recordToss();
+    expect(engine.getVolume()).toBeCloseTo(totalVolume(mix), 6);
+
+    for (let i = 0; i < 5; i++) recordDab(sequence[(i + 2) % sequence.length]);
+    await engine.animateSwirlMix(AUTO_MIX_SWIRL_DURATION_MS);
+    expect(engine.isBlended()).toBe(true);
+
+    recordToss();
+    for (let i = 0; i < 3; i++) recordDab(sequence[(i + 4) % sequence.length]);
+    recordClear();
+    expect(engine.isEmpty()).toBe(true);
+
+    recordDab('cadmium_red');
+    recordDab('hansa_yellow');
+
+    expect(mix.history.length).toBe(19);
+    expect(engine.getSnapshotCount()).toBe(mix.history.length);
+
+    // Step backward one undo at a time all the way to empty and verify exact LIFO lockstep
+    while (mix.history.length > 0) {
+      mix = undoPigmentMix(mix);
+      const undone = engine.undo();
+      expect(undone).toBe(true);
+      expect(engine.getSnapshotCount()).toBe(mix.history.length);
+      expect(engine.getVolume()).toBeCloseTo(totalVolume(mix), 6);
+      expect(engine.isEmpty()).toBe(totalVolume(mix) <= 1e-6);
+    }
+
+    expect(engine.isEmpty()).toBe(true);
+    expect(engine.getVolume()).toBe(0);
+    expect(engine.getDabCount()).toBe(0);
+    expect(engine.canUndo()).toBe(false);
+    expect(engine.undo()).toBe(false);
+    engine.destroy();
+  });
+
+  it('uses WebKit-safe WebGL2 alpha:true quad copies (zero blitFramebuffer), clears empty canvas to transparent, and survives context loss/restore', () => {
+    const listeners = new Map<string, Array<(e: Event) => void>>();
+    const blitFramebuffer = vi.fn();
+    const clearColor = vi.fn();
+    const clear = vi.fn();
+    const drawArrays = vi.fn();
+    const contextAttrsCaptured: Array<Record<string, unknown> | undefined> = [];
+
+    let nextId = 1;
+    const glMock = {
+      VERTEX_SHADER: 0x8b31,
+      FRAGMENT_SHADER: 0x8b30,
+      COMPILE_STATUS: 0x8b81,
+      LINK_STATUS: 0x8b82,
+      TEXTURE_2D: 0x0de1,
+      TEXTURE_WRAP_S: 0x2802,
+      TEXTURE_WRAP_T: 0x2803,
+      TEXTURE_MIN_FILTER: 0x2801,
+      TEXTURE_MAG_FILTER: 0x2800,
+      CLAMP_TO_EDGE: 0x812f,
+      LINEAR: 0x2601,
+      NEAREST: 0x2600,
+      RGBA: 0x1908,
+      RGBA8: 0x8058,
+      RGBA16F: 0x881a,
+      HALF_FLOAT: 0x140b,
+      UNSIGNED_BYTE: 0x1401,
+      FRAMEBUFFER: 0x8d40,
+      COLOR_ATTACHMENT0: 0x8ce0,
+      COLOR_ATTACHMENT1: 0x8ce1,
+      FRAMEBUFFER_COMPLETE: 0x8cd5,
+      COLOR: 0x1800,
+      COLOR_BUFFER_BIT: 0x4000,
+      TEXTURE0: 0x84c0,
+      TEXTURE1: 0x84c1,
+      TRIANGLES: 0x0004,
+      BLEND: 0x0be2,
+      DEPTH_TEST: 0x0b71,
+      SCISSOR_TEST: 0x0c11,
+      RENDERER: 0x1f01,
+      VENDOR: 0x1f00,
+      getExtension: vi.fn((name: string) => {
+        if (name === 'EXT_color_buffer_half_float') return {};
+        if (name === 'OES_texture_half_float_linear') return {};
+        return null;
+      }),
+      getParameter: vi.fn((param: number) => {
+        if (param === 0x1f01) return 'Apple GPU (Mock)';
+        if (param === 0x1f00) return 'Apple Inc.';
+        return null;
+      }),
+      createShader: vi.fn(() => ({ id: nextId++ })),
+      shaderSource: vi.fn(),
+      compileShader: vi.fn(),
+      getShaderParameter: vi.fn(() => true),
+      getShaderInfoLog: vi.fn(() => ''),
+      deleteShader: vi.fn(),
+      createProgram: vi.fn(() => ({ id: nextId++ })),
+      attachShader: vi.fn(),
+      linkProgram: vi.fn(),
+      getProgramParameter: vi.fn(() => true),
+      getProgramInfoLog: vi.fn(() => ''),
+      deleteProgram: vi.fn(),
+      getUniformLocation: vi.fn(() => ({ id: nextId++ })),
+      createVertexArray: vi.fn(() => ({ id: nextId++ })),
+      bindVertexArray: vi.fn(),
+      deleteVertexArray: vi.fn(),
+      createTexture: vi.fn(() => ({ id: nextId++ })),
+      bindTexture: vi.fn(),
+      texParameteri: vi.fn(),
+      texImage2D: vi.fn(),
+      deleteTexture: vi.fn(),
+      createFramebuffer: vi.fn(() => ({ id: nextId++ })),
+      bindFramebuffer: vi.fn(),
+      framebufferTexture2D: vi.fn(),
+      drawBuffers: vi.fn(),
+      checkFramebufferStatus: vi.fn(() => 0x8cd5),
+      deleteFramebuffer: vi.fn(),
+      viewport: vi.fn(),
+      clearBufferfv: vi.fn(),
+      clearColor,
+      clear,
+      disable: vi.fn(),
+      colorMask: vi.fn(),
+      useProgram: vi.fn(),
+      activeTexture: vi.fn(),
+      uniform1i: vi.fn(),
+      uniform1f: vi.fn(),
+      uniform2f: vi.fn(),
+      uniform3f: vi.fn(),
+      drawArrays,
+      blitFramebuffer,
+      readPixels: vi.fn(),
+      isContextLost: vi.fn(() => false),
+    };
+
+    const canvas = {
+      width: 360,
+      height: 360,
+      getBoundingClientRect: () => ({ width: 360, height: 360 }) as DOMRect,
+      getContext: vi.fn((type: string, attrs?: Record<string, unknown>) => {
+        contextAttrsCaptured.push(attrs);
+        return type === 'webgl2' ? glMock : null;
+      }),
+      addEventListener: vi.fn((ev: string, fn: (e: Event) => void) => {
+        const list = listeners.get(ev) ?? [];
+        list.push(fn);
+        listeners.set(ev, list);
+      }),
+      removeEventListener: vi.fn((ev: string, fn: (e: Event) => void) => {
+        const list = listeners.get(ev) ?? [];
+        listeners.set(
+          ev,
+          list.filter((f) => f !== fn),
+        );
+      }),
+    } as unknown as HTMLCanvasElement;
+
+    const onLost = vi.fn();
+    const onRestored = vi.fn();
+    const engine = new SlabEngine();
+    engine.mount(canvas, {
+      surfaceColor: '#EFECE6',
+      autoResize: false,
+      onContextLost: onLost,
+      onContextRestored: onRestored,
+    });
+
+    expect(engine.getRendererBackend()).toBe('webgl2');
+    expect(contextAttrsCaptured[0]).toMatchObject({
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      preserveDrawingBuffer: false,
+    });
+
+    // Drop 15 dabs (> MAX_SLAB_SNAPSHOTS) and resize -> must NEVER call blitFramebuffer
+    const red = hexToSRGB(PIGMENT_BY_ID.cadmium_red.hex);
+    const blue = hexToSRGB(PIGMENT_BY_ID.phthalo_blue.hex);
+    for (let i = 0; i < 15; i++) {
+      engine.dropDab(i % 2 === 0 ? red : blue);
+    }
+    engine.resize(400, 420, 2);
+    expect(engine.getSnapshotCount()).toBe(15);
+    expect(engine.getGpuSnapshotCount()).toBe(MAX_SLAB_SNAPSHOTS);
+    expect(blitFramebuffer).not.toHaveBeenCalled();
+
+    // Simulate WebGL context loss + restore -> must preventDefault, notify, and reconstruct puddle
+    const lostEvent = { preventDefault: vi.fn() } as unknown as Event;
+    for (const fn of listeners.get('webglcontextlost') ?? []) fn(lostEvent);
+    expect(lostEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(onLost).toHaveBeenCalledOnce();
+    expect(engine.getWebGLInfo().contextLost).toBe(true);
+
+    for (const fn of listeners.get('webglcontextrestored') ?? []) fn({} as Event);
+    expect(onRestored).toHaveBeenCalledOnce();
+    expect(engine.getWebGLInfo().contextLost).toBe(false);
+    expect(engine.getWebGLInfo().contextEpoch).toBe(1);
+    expect(engine.getGpuSnapshotCount()).toBe(0); // Old-epoch GPU textures invalidated
+    expect(engine.getSnapshotCount()).toBe(15); // Logical undo stack intact
+
+    // Undo all 15 dabs (using safe puddle reconstruction fallback) back to empty
+    for (let i = 0; i < 15; i++) {
+      expect(engine.undo()).toBe(true);
+    }
+    expect(engine.isEmpty()).toBe(true);
+    expect(blitFramebuffer).not.toHaveBeenCalled();
+
+    // Empty slab must explicitly clear to transparent (0, 0, 0, 0)
+    expect(clearColor).toHaveBeenLastCalledWith(0, 0, 0, 0);
+    expect(clear).toHaveBeenLastCalledWith(glMock.COLOR_BUFFER_BIT);
+
+    engine.destroy();
   });
 });

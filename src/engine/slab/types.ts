@@ -4,6 +4,20 @@ export type ReadonlyRgbTuple = readonly [number, number, number];
 export type SlabBackend = 'webgl2' | 'canvas2d' | 'headless';
 export type SlabHandedness = 'right' | 'left';
 
+export interface WebGLCapabilitiesInfo {
+  readonly backend: SlabBackend;
+  readonly webgl2Available: boolean;
+  readonly renderer: string | null;
+  readonly vendor: string | null;
+  readonly halfFloatFbo: boolean;
+  readonly halfFloatLinear: boolean;
+  readonly activeHalfFloat: boolean;
+  readonly contextLost: boolean;
+  readonly contextEpoch: number;
+  readonly simWidth: number;
+  readonly simHeight: number;
+}
+
 export interface HandleToBladeOffset {
   /** Horizontal offset from fingertip handle anchor to steel blade tip for right-handed grip (negative = left). */
   readonly dx: number;
@@ -116,6 +130,10 @@ export interface SlabMountOptions {
   autoResize?: boolean;
   /** Initial knife grip handedness (default 'right'). */
   handedness?: SlabHandedness;
+  /** Optional callback fired when the WebGL2 context is lost. */
+  onContextLost?: () => void;
+  /** Optional callback fired after the WebGL2 context is restored and slab visuals are rebuilt. */
+  onContextRestored?: () => void;
 }
 
 export interface DabPlacement {
@@ -166,6 +184,10 @@ export interface SlabRenderer {
   captureSnapshot?(): SlabRendererSnapshot | null;
   /** Restores a previously captured slab buffer snapshot. Returns true on success. */
   restoreSnapshot?(snapshot: SlabRendererSnapshot): boolean;
+  /** Hints whether the slab is currently empty so render() can fast-clear to transparent. */
+  setEmptyHint?(empty: boolean): void;
+  /** Returns WebGL2 / renderer diagnostic capabilities for bug reports. */
+  getWebGLInfo?(): WebGLCapabilitiesInfo;
   clear(): void;
   render(): void;
   destroy(): void;

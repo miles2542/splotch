@@ -31,6 +31,7 @@
   let holdRaf: number | null = null;
   let holdStartMs = 0;
   let didTriggerClear = false;
+  let activeUndoPointerId: number | null = null;
 
   function stopHoldTimer() {
     if (holdRaf !== null) {
@@ -39,6 +40,7 @@
     }
     holdingUndo = false;
     holdProgress = 0;
+    activeUndoPointerId = null;
   }
 
   onDestroy(() => {
@@ -48,8 +50,12 @@
     }
   });
 
-  function startUndoPress() {
+  function startUndoPress(ev: PointerEvent) {
     if (!canUndo || busy) return;
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    if (activeUndoPointerId !== null) return;
+    activeUndoPointerId = ev.pointerId;
+    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
     didTriggerClear = false;
     holdingUndo = true;
     holdStartMs = performance.now();
@@ -69,13 +75,19 @@
     holdRaf = requestAnimationFrame(step);
   }
 
-  function endUndoPress() {
+  function endUndoPress(ev: PointerEvent) {
+    if (activeUndoPointerId !== null && ev.pointerId !== activeUndoPointerId) return;
     const wasHolding = holdingUndo;
     stopHoldTimer();
     if (wasHolding && !didTriggerClear && canUndo && !busy) {
       onUndo();
     }
     didTriggerClear = false;
+  }
+
+  function cancelUndoPress(ev: PointerEvent) {
+    if (activeUndoPointerId !== null && ev.pointerId !== activeUndoPointerId) return;
+    stopHoldTimer();
   }
 
   function handleUndoKeyDown(ev: KeyboardEvent) {
@@ -101,8 +113,9 @@
     title="Tap to undo · Hold to clear slab"
     onpointerdown={startUndoPress}
     onpointerup={endUndoPress}
-    onpointerleave={stopHoldTimer}
-    onpointercancel={stopHoldTimer}
+    onpointerleave={cancelUndoPress}
+    onpointercancel={cancelUndoPress}
+    onlostpointercapture={cancelUndoPress}
     onkeydown={handleUndoKeyDown}
     oncontextmenu={(e) => e.preventDefault()}
   >

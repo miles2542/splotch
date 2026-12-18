@@ -6,6 +6,7 @@ import type {
   ReadonlyRgbTuple,
   SlabRenderer,
   SlabRendererSnapshot,
+  WebGLCapabilitiesInfo,
 } from './types';
 
 interface WebGLSnapshot extends SlabRendererSnapshot {
@@ -364,13 +365,28 @@ void main() {
 }
 `;
 
+const COPY_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+uniform sampler2D uColorTex;
+uniform sampler2D uHeightTex;
+
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outHeight;
+
+void main() {
+  outColor = texture(uColorTex, vUv);
+  outHeight = texture(uHeightTex, vUv);
+}
+`;
+
 const DISPLAY_FRAG = `#version 300 es
 precision highp float;
 
 in vec2 vUv;
 uniform sampler2D uColorTex;
 uniform sampler2D uHeightTex;
-uniform vec3 uSurfaceColor;
 uniform vec2 uTexelSize;
 uniform float uCutProgress; // < 0 when inactive, 0..1 during toss-half sweep
 
@@ -391,11 +407,6 @@ vec3 linearToSrgb(vec3 c) {
 float heightAt(vec2 uv) {
   vec4 h = texture(uHeightTex, uv);
   return h.r + (h.g - 0.5) * 0.10;
-}
-
-float neutralGrain(vec2 p) {
-  float n = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-  return (n - 0.5) * 0.008; // Strictly achromatic luminance-only ceramic micro-grain
 }
 
 vec4 shadePaintAt(vec2 uv) {
@@ -461,9 +472,8 @@ vec4 shadePaintAt(vec2 uv) {
 }
 
 void main() {
-  float grain = neutralGrain(gl_FragCoord.xy);
-  vec3 bg = clamp(uSurfaceColor + vec3(grain), 0.0, 1.0);
-
+  // Always output premultiplied RGBA with alpha = 0.0 outside the paint puddle and contact shadow
+  // so the CSS studio mat (--island-slab) shows cleanly underneath on all browsers including iOS WebKit.
   if (uCutProgress >= 0.0) {
     float p = clamp(uCutProgress, 0.0, 1.0);
     float slide = p * 0.55;
@@ -472,34 +482,47 @@ void main() {
       vec4 paint = shadePaintAt(vUv);
       float shadowH = texture(uHeightTex, clamp(vUv + vec2(-0.005, 0.006), 0.0, 1.0)).r;
       float contactShadow = (1.0 - paint.a) * smoothstep(0.06, 0.55, shadowH) * 0.11;
-      vec3 slabBg = bg * (1.0 - contactShadow);
-      vec3 col = mix(slabBg, paint.rgb, paint.a);
-      fragColor = vec4(col, 1.0);
+      float outA = clamp(paint.a + (1.0 - paint.a) * contactShadow, 0.0, 1.0);
+      if (outA <= 0.001) {
+        fragColor = vec4(0.0, 0.0, 0.0, 0.0);
+        return;
+      }
+      fragColor = vec4(paint.rgb * paint.a, outA);
       return;
     }
 
     vec2 shiftedUv = vec2(vUv.x - slide, vUv.y - slide * 0.08);
-    vec3 col = bg;
+    vec3 premulRgb = vec3(0.0);
+    float outA = 0.0;
     if (shiftedUv.x >= 0.5 && shiftedUv.x <= 1.0 && shiftedUv.y >= 0.0 && shiftedUv.y <= 1.0) {
       vec4 paint = shadePaintAt(shiftedUv);
       float fade = max(0.0, 1.0 - p * 1.15);
-      col = mix(bg, paint.rgb, paint.a * fade);
+      outA = paint.a * fade;
+      premulRgb = paint.rgb * outA;
     }
 
     float bladeX = 0.5 + slide * 0.92;
     float bladeLine = exp(-pow((vUv.x - bladeX) / 0.006, 2.0)) * (1.0 - p);
-    col = mix(col, vec3(0.95), bladeLine * 0.45);
-    fragColor = vec4(col, 1.0);
+    float bladeA = bladeLine * 0.45;
+    vec3 finalRgb = premulRgb * (1.0 - bladeA) + vec3(0.95) * bladeA;
+    float finalA = clamp(outA + bladeA * (1.0 - outA), 0.0, 1.0);
+    if (finalA <= 0.001) {
+      fragColor = vec4(0.0, 0.0, 0.0, 0.0);
+      return;
+    }
+    fragColor = vec4(finalRgb, finalA);
     return;
   }
 
   vec4 paint = shadePaintAt(vUv);
   float shadowH = texture(uHeightTex, clamp(vUv + vec2(-0.005, 0.006), 0.0, 1.0)).r;
   float contactShadow = (1.0 - paint.a) * smoothstep(0.06, 0.55, shadowH) * 0.11;
-  vec3 slabBg = bg * (1.0 - contactShadow);
-  vec3 finalColor = mix(slabBg, paint.rgb, paint.a);
-
-  fragColor = vec4(finalColor, 1.0);
+  float outA = clamp(paint.a + (1.0 - paint.a) * contactShadow, 0.0, 1.0);
+  if (outA <= 0.001) {
+    fragColor = vec4(0.0, 0.0, 0.0, 0.0);
+    return;
+  }
+  fragColor = vec4(paint.rgb * paint.a, outA);
 }
 `;
 
@@ -556,10 +579,14 @@ interface DownsampleUniforms {
   step: WebGLUniformLocation | null;
 }
 
+interface CopyUniforms {
+  colorTex: WebGLUniformLocation | null;
+  heightTex: WebGLUniformLocation | null;
+}
+
 interface DisplayUniforms {
   colorTex: WebGLUniformLocation | null;
   heightTex: WebGLUniformLocation | null;
-  surfaceColor: WebGLUniformLocation | null;
   texelSize: WebGLUniformLocation | null;
   cutProgress: WebGLUniformLocation | null;
 }
@@ -637,6 +664,10 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private readonly simMaxRes: number;
   private readonly supportsHalfFloatFbo: boolean;
   private readonly supportsHalfFloatLinear: boolean;
+  private readonly gpuRendererName: string | null;
+  private readonly gpuVendorName: string | null;
+  private readonly onContextLostCb?: () => void;
+  private readonly onContextRestoredCb?: () => void;
 
   private vao: WebGLVertexArrayObject | null = null;
   private dabProg: WebGLProgram | null = null;
@@ -644,6 +675,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private tossCommitProg: WebGLProgram | null = null;
   private finishProg: WebGLProgram | null = null;
   private downsampleProg: WebGLProgram | null = null;
+  private copyProg: WebGLProgram | null = null;
   private displayProg: WebGLProgram | null = null;
 
   private dabLoc: DabUniforms | null = null;
@@ -651,6 +683,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private tossLoc: TossUniforms | null = null;
   private finishLoc: FinishUniforms | null = null;
   private downsampleLoc: DownsampleUniforms | null = null;
+  private copyLoc: CopyUniforms | null = null;
   private displayLoc: DisplayUniforms | null = null;
 
   private buffers: PingPongBuffers | null = null;
@@ -666,24 +699,30 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
   private canvasW = 300;
   private canvasH = 300;
-  private surfaceNorm: [number, number, number] = [239 / 255, 236 / 255, 230 / 255];
   private activeCutProgress = -1;
+  private isEmptyFlag = true;
   private contextLost = false;
   private destroyed = false;
 
   private readonly onContextLost = (e: Event): void => {
     e.preventDefault();
     this.contextLost = true;
+    this.onContextLostCb?.();
   };
 
   private readonly onContextRestored = (): void => {
     this.contextLost = false;
     this.contextEpoch += 1;
     if (!this.destroyed) {
-      this.initResources();
-      this.allocateBuffers(this.canvasW, this.canvasH);
-      this.clear();
-      this.render();
+      try {
+        this.initResources();
+        this.allocateBuffers(this.canvasW, this.canvasH);
+        this.clear();
+        this.onContextRestoredCb?.();
+        this.render();
+      } catch {
+        // Leave context cleanly cleared if restore fails
+      }
     }
   };
 
@@ -691,15 +730,16 @@ export class WebGLSlabRenderer implements SlabRenderer {
     canvas: HTMLCanvasElement,
     initialSurfaceRgb: ReadonlyRgbTuple,
     simMaxResolution = 512,
+    lifecycle?: { onContextLost?: () => void; onContextRestored?: () => void },
   ) {
     const gl = canvas.getContext('webgl2', {
-      alpha: false,
+      alpha: true,
+      premultipliedAlpha: true,
       antialias: false,
       depth: false,
       stencil: false,
       preserveDrawingBuffer: false,
       powerPreference: 'high-performance',
-      premultipliedAlpha: false,
     });
     if (!gl) {
       throw new Error('WebGL2 context unavailable');
@@ -717,12 +757,34 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.canvas = canvas;
     this.gl = gl;
     this.simMaxRes = Math.max(128, Math.min(1024, Math.round(simMaxResolution)));
+    this.onContextLostCb = lifecycle?.onContextLost;
+    this.onContextRestoredCb = lifecycle?.onContextRestored;
 
     const extHalf = gl.getExtension('EXT_color_buffer_half_float');
     const extFloat = gl.getExtension('EXT_color_buffer_float');
     const extHalfLin = gl.getExtension('OES_texture_half_float_linear');
     this.supportsHalfFloatFbo = Boolean(extHalf || extFloat);
     this.supportsHalfFloatLinear = Boolean(extHalfLin);
+
+    let rendererName: string | null = null;
+    let vendorName: string | null = null;
+    try {
+      const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+      if (debugInfo) {
+        rendererName = String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) ?? '') || null;
+        vendorName = String(gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) ?? '') || null;
+      }
+      if (!rendererName) {
+        rendererName = String(gl.getParameter(gl.RENDERER) ?? '') || null;
+      }
+      if (!vendorName) {
+        vendorName = String(gl.getParameter(gl.VENDOR) ?? '') || null;
+      }
+    } catch {
+      // Ignore restricted WebGL debug info queries
+    }
+    this.gpuRendererName = rendererName;
+    this.gpuVendorName = vendorName;
 
     this.setSurfaceColor(initialSurfaceRgb);
 
@@ -749,6 +811,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.tossCommitProg = linkProgram(gl, FULLSCREEN_VERT, TOSS_HALF_COMMIT_FRAG);
     this.finishProg = linkProgram(gl, FULLSCREEN_VERT, FINISH_BLEND_FRAG);
     this.downsampleProg = linkProgram(gl, FULLSCREEN_VERT, DOWNSAMPLE_FRAG);
+    this.copyProg = linkProgram(gl, FULLSCREEN_VERT, COPY_FRAG);
     this.displayProg = linkProgram(gl, FULLSCREEN_VERT, DISPLAY_FRAG);
 
     this.dabLoc = {
@@ -795,10 +858,14 @@ export class WebGLSlabRenderer implements SlabRenderer {
       step: gl.getUniformLocation(this.downsampleProg, 'uStep'),
     };
 
+    this.copyLoc = {
+      colorTex: gl.getUniformLocation(this.copyProg, 'uColorTex'),
+      heightTex: gl.getUniformLocation(this.copyProg, 'uHeightTex'),
+    };
+
     this.displayLoc = {
       colorTex: gl.getUniformLocation(this.displayProg, 'uColorTex'),
       heightTex: gl.getUniformLocation(this.displayProg, 'uHeightTex'),
-      surfaceColor: gl.getUniformLocation(this.displayProg, 'uSurfaceColor'),
       texelSize: gl.getUniformLocation(this.displayProg, 'uTexelSize'),
       cutProgress: gl.getUniformLocation(this.displayProg, 'uCutProgress'),
     };
@@ -897,6 +964,55 @@ export class WebGLSlabRenderer implements SlabRenderer {
     return { colorTex, heightTex, fbo, width: simW, height: simH, halfFloat: useHalfFloat };
   }
 
+  /**
+   * WebKit-safe full-screen textured quad copy pass replacing gl.blitFramebuffer.
+   * Copies both color and height attachments atomically without triggering iOS Metal
+   * RGBA16F / MRT blitFramebuffer failures.
+   */
+  private copyTexPairToFbo(
+    srcColorTex: WebGLTexture,
+    srcHeightTex: WebGLTexture,
+    dstFbo: WebGLFramebuffer,
+    dstW: number,
+    dstH: number,
+  ): boolean {
+    if (!this.copyProg || !this.copyLoc || this.contextLost || this.destroyed) return false;
+    const gl = this.gl;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return false;
+    }
+
+    gl.viewport(0, 0, dstW, dstH);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.colorMask(true, true, true, true);
+
+    gl.useProgram(this.copyProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, srcColorTex);
+    gl.uniform1i(this.copyLoc.colorTex, 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, srcHeightTex);
+    gl.uniform1i(this.copyLoc.heightTex, 1);
+
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return true;
+  }
+
   private allocateBuffers(pixelW: number, pixelH: number): void {
     const scale = Math.min(1, this.simMaxRes / Math.max(1, pixelW, pixelH));
     const simW = Math.max(64, Math.round(pixelW * scale));
@@ -925,24 +1041,15 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.clearSimBuffers();
 
     if (prev) {
+      this.copyTexPairToFbo(
+        prev.colorTex[prevReadIdx],
+        prev.heightTex[prevReadIdx],
+        next.fbo[0],
+        simW,
+        simH,
+      );
+
       const gl = this.gl;
-      const filter = prev.halfFloat && !this.supportsHalfFloatLinear ? gl.NEAREST : gl.LINEAR;
-
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prev.fbo[prevReadIdx]);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, next.fbo[0]);
-
-      gl.readBuffer(gl.COLOR_ATTACHMENT0);
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-      gl.blitFramebuffer(0, 0, prev.width, prev.height, 0, 0, simW, simH, gl.COLOR_BUFFER_BIT, filter);
-
-      gl.readBuffer(gl.COLOR_ATTACHMENT1);
-      gl.drawBuffers([gl.NONE, gl.COLOR_ATTACHMENT1]);
-      gl.blitFramebuffer(0, 0, prev.width, prev.height, 0, 0, simW, simH, gl.COLOR_BUFFER_BIT, filter);
-
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-
       for (let i = 0; i < 2; i++) {
         gl.deleteFramebuffer(prev.fbo[i]);
         gl.deleteTexture(prev.colorTex[i]);
@@ -1014,17 +1121,34 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.allocateBuffers(pixelW, pixelH);
   }
 
-  setSurfaceColor(rgb: ReadonlyRgbTuple): void {
-    this.surfaceNorm = [
-      Math.max(0, Math.min(1, rgb[0] / 255)),
-      Math.max(0, Math.min(1, rgb[1] / 255)),
-      Math.max(0, Math.min(1, rgb[2] / 255)),
-    ];
+  setSurfaceColor(_rgb: ReadonlyRgbTuple): void {
+    // Transparent premultiplied WebGL2 canvas reveals the CSS studio mat (--island-slab) natively.
+  }
+
+  setEmptyHint(empty: boolean): void {
+    this.isEmptyFlag = empty;
+  }
+
+  getWebGLInfo(): WebGLCapabilitiesInfo {
+    return {
+      backend: 'webgl2',
+      webgl2Available: true,
+      renderer: this.gpuRendererName,
+      vendor: this.gpuVendorName,
+      halfFloatFbo: this.supportsHalfFloatFbo,
+      halfFloatLinear: this.supportsHalfFloatLinear,
+      activeHalfFloat: Boolean(this.buffers?.halfFloat),
+      contextLost: this.contextLost,
+      contextEpoch: this.contextEpoch,
+      simWidth: this.buffers?.width ?? 0,
+      simHeight: this.buffers?.height ?? 0,
+    };
   }
 
   dropDab(dab: DabPlacement): void {
     const loc = this.dabLoc;
     if (!loc) return;
+    this.isEmptyFlag = false;
     const aspect = this.canvasW / Math.max(1, this.canvasH);
     const glY = 1 - dab.y;
     const rNorm = dab.radius * (this.canvasW >= this.canvasH ? 1 : aspect);
@@ -1146,52 +1270,64 @@ export class WebGLSlabRenderer implements SlabRenderer {
   }
 
   captureSnapshot(): SlabRendererSnapshot | null {
-    if (!this.buffers || !this.snapshotFbo || this.contextLost || this.destroyed) {
+    if (!this.buffers || !this.snapshotFbo || !this.copyProg || this.contextLost || this.destroyed) {
       return null;
     }
 
     const gl = this.gl;
-    const { width, height, halfFloat } = this.buffers;
-    const linear = halfFloat ? this.supportsHalfFloatLinear : true;
+    const { width, height } = this.buffers;
+    const attempts: boolean[] = this.buffers.halfFloat ? [true, false] : [false];
 
     let colorTex: WebGLTexture | null = null;
     let heightTex: WebGLTexture | null = null;
-    try {
-      colorTex = createSimTexture(gl, width, height, halfFloat, linear);
-      heightTex = createSimTexture(gl, width, height, halfFloat, linear);
-    } catch {
-      if (colorTex) gl.deleteTexture(colorTex);
-      if (heightTex) gl.deleteTexture(heightTex);
-      return null;
-    }
+    let chosenHalfFloat = false;
+    let copied = false;
 
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.buffers.fbo[this.readIdx]);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.snapshotFbo);
-    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
-    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, heightTex, 0);
+    for (const useHalfFloat of attempts) {
+      const linear = useHalfFloat ? this.supportsHalfFloatLinear : true;
+      try {
+        colorTex = createSimTexture(gl, width, height, useHalfFloat, linear);
+        heightTex = createSimTexture(gl, width, height, useHalfFloat, linear);
+      } catch {
+        if (colorTex) gl.deleteTexture(colorTex);
+        if (heightTex) gl.deleteTexture(heightTex);
+        colorTex = null;
+        heightTex = null;
+        continue;
+      }
 
-    if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.snapshotFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, heightTex, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+
+      copied = this.copyTexPairToFbo(
+        this.buffers.colorTex[this.readIdx],
+        this.buffers.heightTex[this.readIdx],
+        this.snapshotFbo,
+        width,
+        height,
+      );
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.snapshotFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+      if (copied) {
+        chosenHalfFloat = useHalfFloat;
+        break;
+      }
+
       gl.deleteTexture(colorTex);
       gl.deleteTexture(heightTex);
-      return null;
+      colorTex = null;
+      heightTex = null;
     }
 
-    gl.readBuffer(gl.COLOR_ATTACHMENT0);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-
-    gl.readBuffer(gl.COLOR_ATTACHMENT1);
-    gl.drawBuffers([gl.NONE, gl.COLOR_ATTACHMENT1]);
-    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-
-    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    if (!copied || !colorTex || !heightTex) {
+      return null;
+    }
 
     const epoch = this.contextEpoch;
     const snap: WebGLSnapshot = {
@@ -1199,7 +1335,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
       width,
       height,
       epoch,
-      halfFloat,
+      halfFloat: chosenHalfFloat,
       colorTex,
       heightTex,
       dispose: () => {
@@ -1218,7 +1354,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     if (
       snapshot.backend !== 'webgl2' ||
       !this.buffers ||
-      !this.snapshotFbo ||
+      !this.copyProg ||
       this.contextLost ||
       this.destroyed
     ) {
@@ -1230,46 +1366,29 @@ export class WebGLSlabRenderer implements SlabRenderer {
       return false;
     }
 
-    const gl = this.gl;
     const dstW = this.buffers.width;
     const dstH = this.buffers.height;
-    const sameSize = snap.width === dstW && snap.height === dstH;
-    const filter =
-      sameSize || (snap.halfFloat && !this.supportsHalfFloatLinear) ? gl.NEAREST : gl.LINEAR;
+    const writeIdx: 0 | 1 = this.readIdx === 0 ? 1 : 0;
 
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.snapshotFbo);
-    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, snap.colorTex, 0);
-    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, snap.heightTex, 0);
-
-    if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-      gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    const ok = this.copyTexPairToFbo(
+      snap.colorTex,
+      snap.heightTex,
+      this.buffers.fbo[writeIdx],
+      dstW,
+      dstH,
+    );
+    if (!ok) {
       return false;
     }
 
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.buffers.fbo[this.readIdx]);
-
-    gl.readBuffer(gl.COLOR_ATTACHMENT0);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.blitFramebuffer(0, 0, snap.width, snap.height, 0, 0, dstW, dstH, gl.COLOR_BUFFER_BIT, filter);
-
-    gl.readBuffer(gl.COLOR_ATTACHMENT1);
-    gl.drawBuffers([gl.NONE, gl.COLOR_ATTACHMENT1]);
-    gl.blitFramebuffer(0, 0, snap.width, snap.height, 0, 0, dstW, dstH, gl.COLOR_BUFFER_BIT, filter);
-
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
-    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-
+    this.readIdx = writeIdx;
     this.activeCutProgress = -1;
     return true;
   }
 
   clear(): void {
     this.activeCutProgress = -1;
+    this.isEmptyFlag = true;
     this.clearSimBuffers();
   }
 
@@ -1280,6 +1399,17 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvasW, this.canvasH);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    if (this.isEmptyFlag) {
+      return;
+    }
+
     gl.useProgram(this.displayProg);
 
     gl.activeTexture(gl.TEXTURE0);
@@ -1290,7 +1420,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.buffers.heightTex[this.readIdx]);
     gl.uniform1i(loc.heightTex, 1);
 
-    gl.uniform3f(loc.surfaceColor, this.surfaceNorm[0], this.surfaceNorm[1], this.surfaceNorm[2]);
     gl.uniform2f(loc.texelSize, 1 / this.buffers.width, 1 / this.buffers.height);
     gl.uniform1f(loc.cutProgress, this.activeCutProgress);
 
@@ -1318,6 +1447,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     if (this.tossCommitProg) gl.deleteProgram(this.tossCommitProg);
     if (this.finishProg) gl.deleteProgram(this.finishProg);
     if (this.downsampleProg) gl.deleteProgram(this.downsampleProg);
+    if (this.copyProg) gl.deleteProgram(this.copyProg);
     if (this.displayProg) gl.deleteProgram(this.displayProg);
     if (this.vao) gl.deleteVertexArray(this.vao);
 
@@ -1329,12 +1459,14 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.tossCommitProg = null;
     this.finishProg = null;
     this.downsampleProg = null;
+    this.copyProg = null;
     this.displayProg = null;
     this.dabLoc = null;
     this.strokeLoc = null;
     this.tossLoc = null;
     this.finishLoc = null;
     this.downsampleLoc = null;
+    this.copyLoc = null;
     this.displayLoc = null;
     this.vao = null;
 

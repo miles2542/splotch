@@ -26,6 +26,7 @@ import type {
   SwirlChoreographyStyle,
   SwirlMixOptions,
   SwirlReplayFrame,
+  WebGLCapabilitiesInfo,
 } from './types';
 import { WebGLSlabRenderer } from './webglRenderer';
 
@@ -84,7 +85,7 @@ interface SlabSnapshot {
   readonly lastP98Spread: number;
   readonly lastGpuHomogeneity: ColorHomogeneityStats | null;
   readonly homogeneityDirty: boolean;
-  readonly rendererSnapshot: SlabRendererSnapshot | null;
+  rendererSnapshot: SlabRendererSnapshot | null;
 }
 
 interface SwirlAnimState {
@@ -231,7 +232,16 @@ export class SlabEngine {
 
     if (options.preferredBackend !== 'canvas2d') {
       try {
-        return new WebGLSlabRenderer(canvas, this.surfaceRgb, simMaxRes);
+        return new WebGLSlabRenderer(canvas, this.surfaceRgb, simMaxRes, {
+          onContextLost: () => {
+            options.onContextLost?.();
+          },
+          onContextRestored: () => {
+            this.invalidateGpuSnapshots();
+            this.reconstructVisuals();
+            options.onContextRestored?.();
+          },
+        });
       } catch {
         // Fall through cleanly to Canvas2D
       }
@@ -257,6 +267,25 @@ export class SlabEngine {
 
   getRendererBackend(): SlabBackend {
     return this.renderer ? this.renderer.backend : 'headless';
+  }
+
+  getWebGLInfo(): WebGLCapabilitiesInfo {
+    if (this.renderer?.getWebGLInfo) {
+      return this.renderer.getWebGLInfo();
+    }
+    return {
+      backend: this.getRendererBackend(),
+      webgl2Available: false,
+      renderer: null,
+      vendor: null,
+      halfFloatFbo: false,
+      halfFloatLinear: false,
+      activeHalfFloat: false,
+      contextLost: false,
+      contextEpoch: 0,
+      simWidth: 0,
+      simHeight: 0,
+    };
   }
 
   getDpr(): number {
@@ -366,6 +395,7 @@ export class SlabEngine {
     this.recomputeBlendState();
 
     if (this.renderer) {
+      this.renderer.setEmptyHint?.(false);
       this.renderer.dropDab(placement);
       this.requestFrame();
     }
@@ -789,14 +819,55 @@ export class SlabEngine {
     }
 
     if (this.renderer) {
+      this.renderer.setEmptyHint?.(true);
       this.renderer.clear();
       this.renderer.render();
     }
   }
 
   /**
+   * Reconstructs the visual paint puddle directly from logical dab/blend state
+   * without mutating the undo stack. Used on WebGL2 context restore and as a
+   * safe fallback when undoing past the GPU snapshot cap.
+   */
+  reconstructVisuals(): void {
+    if (!this.renderer) return;
+
+    if (this.totalVolume <= VOLUME_EPSILON || this.dabs.length === 0) {
+      this.renderer.setEmptyHint?.(true);
+      this.renderer.clear();
+      this.renderer.render();
+      return;
+    }
+
+    this.renderer.clear();
+    this.renderer.setEmptyHint?.(false);
+    for (const dab of this.dabs) {
+      this.renderer.dropDab({
+        x: dab.x,
+        y: dab.y,
+        radius: dab.radius,
+        volume: dab.volume,
+        rgb: [...dab.rgb],
+        seed: dab.seed,
+      });
+    }
+
+    if (this.blended) {
+      const finalRgb = this.targetRgb ?? this.computeWeightedAverageRgb();
+      if (finalRgb) {
+        this.renderer.applyFinishBlend(finalRgb, 1.0);
+      }
+    }
+
+    this.renderer.render();
+  }
+
+  /**
    * Restores the most recent slab snapshot (captured before dropDab, tossHalf, or clear),
-   * preserving exact blended GPU/Canvas2D paint pixels and isBlended state.
+   * staying in strict 1-to-1 LIFO lockstep with PigmentMix.history. When a GPU snapshot
+   * is unavailable (past MAX_SLAB_SNAPSHOTS or after context restore), cleanly reconstructs
+   * the puddle from logical state instead of leaving stale or black pixels.
    */
   undo(): boolean {
     const snap = this.snapshots.pop();
@@ -806,19 +877,6 @@ export class SlabEngine {
     this.cancelLoop();
     this.activeAnim = null;
     this.pendingStrokes.length = 0;
-
-    if (this.renderer) {
-      if (!snap.rendererSnapshot) {
-        return false;
-      }
-      const restored = this.renderer.restoreSnapshot?.(snap.rendererSnapshot) ?? false;
-      snap.rendererSnapshot.dispose();
-      if (!restored) {
-        return false;
-      }
-    } else if (snap.rendererSnapshot) {
-      snap.rendererSnapshot.dispose();
-    }
 
     this.dabs = snap.dabs.map((d) => ({
       ...d,
@@ -842,8 +900,30 @@ export class SlabEngine {
       : null;
     this.homogeneityDirty = snap.homogeneityDirty;
 
+    const rendererSnap = snap.rendererSnapshot;
+    snap.rendererSnapshot = null;
+
     if (this.renderer) {
-      this.renderer.render();
+      if (this.totalVolume <= VOLUME_EPSILON) {
+        rendererSnap?.dispose();
+        this.renderer.setEmptyHint?.(true);
+        this.renderer.clear();
+        this.renderer.render();
+      } else {
+        let restored = false;
+        if (rendererSnap) {
+          restored = this.renderer.restoreSnapshot?.(rendererSnap) ?? false;
+          rendererSnap.dispose();
+        }
+        if (restored) {
+          this.renderer.setEmptyHint?.(false);
+          this.renderer.render();
+        } else {
+          this.reconstructVisuals();
+        }
+      }
+    } else if (rendererSnap) {
+      rendererSnap.dispose();
     }
 
     return true;
@@ -855,6 +935,23 @@ export class SlabEngine {
 
   getSnapshotCount(): number {
     return this.snapshots.length;
+  }
+
+  getGpuSnapshotCount(): number {
+    let count = 0;
+    for (const snap of this.snapshots) {
+      if (snap.rendererSnapshot) count += 1;
+    }
+    return count;
+  }
+
+  private invalidateGpuSnapshots(): void {
+    for (const snap of this.snapshots) {
+      if (snap.rendererSnapshot) {
+        snap.rendererSnapshot.dispose();
+        snap.rendererSnapshot = null;
+      }
+    }
   }
 
   clearHistory(): void {
@@ -952,9 +1049,16 @@ export class SlabEngine {
     };
 
     this.snapshots.push(snap);
-    while (this.snapshots.length > MAX_SLAB_SNAPSHOTS) {
-      const evicted = this.snapshots.shift();
-      evicted?.rendererSnapshot?.dispose();
+    // Cap GPU texture snapshots at MAX_SLAB_SNAPSHOTS to protect mobile VRAM
+    // while keeping logical SlabSnapshot entries 1-to-1 with PigmentMix.history.
+    let gpuCount = this.getGpuSnapshotCount();
+    for (let i = 0; i < this.snapshots.length && gpuCount > MAX_SLAB_SNAPSHOTS; i++) {
+      const candidate = this.snapshots[i];
+      if (candidate.rendererSnapshot) {
+        candidate.rendererSnapshot.dispose();
+        candidate.rendererSnapshot = null;
+        gpuCount -= 1;
+      }
     }
   }
 
