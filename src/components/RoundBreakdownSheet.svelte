@@ -22,6 +22,7 @@
     type ShareCardTheme,
   } from '../lib/shareCard';
   import { audioBridge } from '../lib/audioBridge';
+  import LearnCoachView from './LearnCoachView.svelte';
 
   interface Props {
     target: ActiveTarget;
@@ -62,6 +63,7 @@
   }: Props = $props();
 
   let displayScore = $state(0);
+  let activeView = $state<'results' | 'learn'>('results');
   let copyFeedback = $state<string | null>(null);
   let challengeFeedback = $state<string | null>(null);
   let copiedHexSide = $state<'target' | 'yours' | null>(null);
@@ -76,6 +78,11 @@
   let sheetEl: HTMLDivElement | undefined = $state();
   let backdropEl: HTMLDivElement | undefined = $state();
   let scrollEl: HTMLDivElement | undefined = $state();
+  let learnScrollEl: HTMLDivElement | undefined = $state();
+
+  function activeScrollContainer(): HTMLDivElement | undefined {
+    return activeView === 'learn' ? learnScrollEl : scrollEl;
+  }
 
   let previousActiveEl: HTMLElement | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -277,6 +284,8 @@
       ev.stopPropagation();
       if (showCardModal) {
         showCardModal = false;
+      } else if (activeView === 'learn') {
+        activeView = 'results';
       } else {
         requestClose();
       }
@@ -284,8 +293,9 @@
   }
 
   function handleBodyScroll() {
-    if (!scrollEl) return;
-    const st = scrollEl.scrollTop;
+    const scroller = activeScrollContainer();
+    if (!scroller) return;
+    const st = scroller.scrollTop;
     if (lastScrollTop > 0 && st <= 0) {
       scrollHitTopMs = performance.now();
     }
@@ -298,9 +308,10 @@
     const targetEl = ev.target as HTMLElement | null;
     if (targetEl?.closest('button, a, input, textarea, select')) return;
 
+    const scroller = activeScrollContainer();
     const onHandle = Boolean(targetEl?.closest('[data-sheet-handle]'));
-    if (!onHandle && scrollEl) {
-      if (scrollEl.scrollTop > 0) return;
+    if (!onHandle && scroller) {
+      if (scroller.scrollTop > 0) return;
       if (performance.now() - scrollHitTopMs < SCROLL_TOP_LOCKOUT_MS) return;
     }
 
@@ -333,7 +344,8 @@
 
     if (!isDragging) {
       if (!startedOnHandle) {
-        if (scrollEl && scrollEl.scrollTop > 0) {
+        const scroller = activeScrollContainer();
+        if (scroller && scroller.scrollTop > 0) {
           dragPointerId = null;
           return;
         }
@@ -571,6 +583,27 @@
       ></span>
     </div>
 
+    {#if activeView === 'learn'}
+      <LearnCoachView
+        {target}
+        {mixHex}
+        {mixAmounts}
+        {optimal}
+        initialScore={coaching.score}
+        initialDeltaE={coaching.deltaE}
+        onBack={() => {
+          activeView = 'results';
+          lastScrollTop = 0;
+          if (scrollEl) scrollEl.scrollTop = 0;
+        }}
+        onClose={requestClose}
+        onScrollContainerChange={(el) => {
+          learnScrollEl = el;
+          lastScrollTop = 0;
+        }}
+        onBodyScroll={handleBodyScroll}
+      />
+    {:else}
     <!-- Scrollable Critique Body -->
     <div
       bind:this={scrollEl}
@@ -578,7 +611,7 @@
       class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-3.5"
     >
       <!-- 1. Compact Studio Header -->
-      <div class="flex items-center justify-between gap-2.5" data-sheet-handle>
+      <div class="flex items-center justify-between gap-2" data-sheet-handle>
         <div class="flex min-w-0 items-center gap-2">
           <span
             class="shrink-0 rounded-full border px-2.5 py-0.5 font-meta text-[10.5px] font-bold uppercase tracking-[0.06em] tabular-nums"
@@ -591,17 +624,46 @@
           </h2>
         </div>
 
-        <button
-          type="button"
-          class="tactile-btn hit-target-44 h-8 w-8 shrink-0 rounded-full p-0 text-xs"
-          aria-label="Close breakdown"
-          onclick={() => {
-            audioBridge.onButtonTap();
-            requestClose();
-          }}
-        >
-          <span class="translate-y-[-0.5px]">✕</span>
-        </button>
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="learn-open-btn"
+            class="tactile-btn hit-target-44 h-8 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11.5px]"
+            aria-label="Open Mix Coach"
+            onclick={() => {
+              audioBridge.onButtonTap();
+              activeView = 'learn';
+              lastScrollTop = 0;
+            }}
+          >
+            <svg
+              class="h-3.5 w-3.5 shrink-0 opacity-80"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5" />
+            </svg>
+            <span>Learn</span>
+          </button>
+
+          <button
+            type="button"
+            class="tactile-btn hit-target-44 h-8 w-8 shrink-0 rounded-full p-0 text-xs"
+            aria-label="Close breakdown"
+            onclick={() => {
+              audioBridge.onButtonTap();
+              requestClose();
+            }}
+          >
+            <span class="translate-y-[-0.5px]">✕</span>
+          </button>
+        </div>
       </div>
 
       <!-- 2. Zero-Gap Gallery Split-Swatch Hero (strictly neutral ceramic mat, zero center divider) -->
@@ -904,6 +966,7 @@
         </button>
       </div>
     </div>
+    {/if}
 
     <!-- Pinned Thumb-Zone Primary Footer (never clipped on 375x667 iPhone SE) -->
     <div

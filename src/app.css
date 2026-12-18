@@ -833,6 +833,247 @@ a:focus-visible,
   will-change: transform;
 }
 
+/* Studio Coach (Learn Mode) — Tactile Compass Tracks, Rescue Chips & Ceramic Badges */
+.learn-track {
+  position: relative;
+  height: 10px;
+  width: 100%;
+  border-radius: 9999px;
+  background-color: var(--studio-surface);
+  border: 1px solid var(--studio-hairline);
+  box-shadow: inset 0 1px 2px rgba(42, 35, 28, 0.08);
+}
+
+[data-theme='dark'] .learn-track {
+  background-color: #1F1E1C;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.learn-track[data-neutral='true'] {
+  opacity: 0.52;
+}
+
+.learn-track-bullseye {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border-radius: 9999px;
+  border: 1.5px solid var(--studio-border);
+  background-color: var(--studio-surface-muted);
+}
+
+.learn-track-bullseye::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  bottom: -3px;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background-color: var(--studio-border);
+  border-radius: 9999px;
+}
+
+.learn-track-dot {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  border-radius: 9999px;
+  border: 2px solid var(--studio-surface);
+  background-color: var(--cta-bg);
+  box-shadow: 0 1px 4px rgba(24, 20, 16, 0.28);
+  transition:
+    left 260ms var(--ease-out),
+    background-color 180ms var(--ease-subtle);
+}
+
+.learn-track-dot[data-status='on-target'] {
+  background-color: #1F8A5B;
+}
+
+.learn-track-dot[data-status='close'] {
+  background-color: #B97319;
+}
+
+.learn-track-dot[data-status='off'] {
+  background-color: #C24532;
+}
+
+[data-theme='dark'] .learn-track-dot[data-status='on-target'] {
+  background-color: #34D399;
+}
+
+[data-theme='dark'] .learn-track-dot[data-status='close'] {
+  background-color: #FBBF24;
+}
+
+[data-theme='dark'] .learn-track-dot[data-status='off'] {
+  background-color: #F87171;
+}
+
+.learn-status-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  padding: 1px 7px;
+  font-family: var(--font-meta);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.learn-status-pill[data-status='on-target'] {
+  background-color: rgba(31, 138, 91, 0.14);
+  color: #166B45;
+}
+
+.learn-status-pill[data-status='close'] {
+  background-color: rgba(185, 115, 25, 0.15);
+  color: #8F530A;
+}
+
+.learn-status-pill[data-status='off'] {
+  background-color: rgba(194, 69, 50, 0.14);
+  color: #9E2E1E;
+}
+
+.learn-status-pill[data-status='neutral'] {
+  background-color: var(--studio-surface);
+  color: var(--studio-ink-muted);
+  border: 1px solid var(--studio-hairline);
+}
+
+[data-theme='dark'] .learn-status-pill[data-status='on-target'] {
+  background-color: rgba(52, 211, 153, 0.18);
+  color: #6EE7B7;
+}
+
+[data-theme='dark'] .learn-status-pill[data-status='close'] {
+  background-color: rgba(251, 191, 36, 0.18);
+  color: #FDE68A;
+}
+
+[data-theme='dark'] .learn-status-pill[data-status='off'] {
+  background-color: rgba(248, 113, 113, 0.18);
+  color: #FCA5A5;
+}
+
+.learn-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  padding: 1px 7px;
+  font-family: var(--font-meta);
+  font-size: 10.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.learn-delta-pill[data-dir='up'] {
+  background-color: rgba(31, 138, 91, 0.16);
+  color: #14633F;
+}
+
+.learn-delta-pill[data-dir='down'] {
+  background-color: rgba(194, 69, 50, 0.16);
+  color: #9A2B1B;
+}
+
+.learn-delta-pill[data-dir='flat'] {
+  background-color: var(--studio-surface-muted);
+  color: var(--studio-ink-muted);
+}
+
+[data-theme='dark'] .learn-delta-pill[data-dir='up'] {
+  background-color: rgba(16, 185, 129, 0.24);
+  color: #A7F3D0;
+}
+
+[data-theme='dark'] .learn-delta-pill[data-dir='down'] {
+  background-color: rgba(239, 68, 68, 0.24);
+  color: #FECACA;
+}
+
+[data-theme='dark'] .learn-pinned-bar .learn-delta-pill[data-dir='up'] {
+  background-color: rgba(20, 20, 18, 0.74);
+  color: #6EE7B7;
+}
+
+[data-theme='dark'] .learn-pinned-bar .learn-delta-pill[data-dir='down'] {
+  background-color: rgba(20, 20, 18, 0.74);
+  color: #FCA5A5;
+}
+
+[data-theme='dark'] .learn-pinned-bar .learn-delta-pill[data-dir='flat'] {
+  background-color: rgba(20, 20, 18, 0.65);
+  color: #E5E0D8;
+}
+
+.learn-rescue-chip {
+  background-color: var(--studio-surface-muted);
+  border-color: var(--studio-hairline);
+  color: var(--studio-ink);
+}
+
+.learn-rescue-chip[data-active='true'] {
+  border-color: var(--cta-bg);
+  background-color: color-mix(in srgb, var(--studio-surface-muted) 65%, var(--studio-surface));
+  box-shadow: inset 0 0 0 1px var(--cta-bg);
+}
+
+.learn-diff-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  padding: 2px 8px;
+  font-family: var(--font-meta);
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid var(--studio-hairline);
+}
+
+.learn-diff-pill[data-kind='overpower'] {
+  background-color: rgba(194, 69, 50, 0.12);
+  border-color: rgba(194, 69, 50, 0.26);
+  color: #9A2B1B;
+}
+
+.learn-diff-pill[data-kind='missing'] {
+  background-color: rgba(185, 115, 25, 0.13);
+  border-color: rgba(185, 115, 25, 0.26);
+  color: #8A4F08;
+}
+
+.learn-diff-pill[data-kind='extra'] {
+  background-color: var(--studio-surface-muted);
+  color: var(--studio-ink-muted);
+}
+
+[data-theme='dark'] .learn-diff-pill[data-kind='overpower'] {
+  background-color: rgba(248, 113, 113, 0.16);
+  border-color: rgba(248, 113, 113, 0.32);
+  color: #FCA5A5;
+}
+
+[data-theme='dark'] .learn-diff-pill[data-kind='missing'] {
+  background-color: rgba(251, 191, 36, 0.15);
+  border-color: rgba(251, 191, 36, 0.3);
+  color: #FDE68A;
+}
+
+.learn-takeaway-card {
+  background-color: var(--studio-surface-muted);
+  border-color: var(--studio-hairline);
+  border-left: 3px solid var(--cta-bg);
+  color: var(--studio-ink);
+}
+
 /* Reduced motion: clean 160ms opacity crossfades, zero vestibular transform motion */
 @media (prefers-reduced-motion: reduce) {
   .tactile-btn,
@@ -911,6 +1152,10 @@ a:focus-visible,
 
   .hold-reset-btn:active {
     transform: none !important;
+  }
+
+  .learn-track-dot {
+    transition: none !important;
   }
 
   .animate-dollop-squish,
