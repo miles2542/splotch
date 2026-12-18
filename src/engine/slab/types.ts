@@ -171,10 +171,10 @@ export interface SlabRenderer {
    */
   applyTossHalf(cutProgress: number, commit: boolean): void;
   /**
-   * Smoothly homogenizes paint color toward `targetRgb` and softens sharp knife spikes.
-   * `blendStep` is in (0, 1].
+   * Smoothly homogenizes paint color toward `targetRgb` and optionally softens sharp knife spikes.
+   * `blendStep` is in [0, 1]; `heightSmooth` (defaults to `blendStep`, pass `0` to preserve impasto ridges) is in [0, 1].
    */
-  applyFinishBlend(targetRgb: ReadonlyRgbTuple, blendStep: number): void;
+  applyFinishBlend(targetRgb: ReadonlyRgbTuple, blendStep: number, heightSmooth?: number): void;
   /**
    * Throttled low-resolution (32x32) color variance probe across painted texels.
    * Must NEVER be invoked on every pointermove; call only on pointerup or throttled rAF.

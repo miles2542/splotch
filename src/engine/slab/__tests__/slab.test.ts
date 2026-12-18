@@ -14,12 +14,14 @@ import {
 } from '../../color';
 import {
   AUTO_MIX_SWIRL_DURATION_MS,
+  computeAutoMixHomogenizationStep,
   computeHomogeneityFromRgba,
   computeKnifeOverlayGeometry,
   DAB_BOUND_MAX,
   DAB_BOUND_MIN,
   DEFAULT_HANDLE_TO_BLADE_OFFSET,
   DEFAULT_SWIRL_DURATION_MS,
+  evaluateAutoMixHomogenizationCurve,
   evaluateNeutralStudioLighting,
   MAX_SLAB_DPR,
   MAX_SLAB_SNAPSHOTS,
@@ -929,5 +931,136 @@ describe('SlabEngine', () => {
     expect(clear).toHaveBeenLastCalledWith(glMock.COLOR_BUFFER_BIT);
 
     engine.destroy();
+  });
+
+  it('converges Auto-Mix homogenization smoothly with frame-rate independence and zero final snap', () => {
+    // 1. Untouched marbling window through t <= 0.15
+    expect(evaluateAutoMixHomogenizationCurve(-0.1)).toBe(0);
+    expect(evaluateAutoMixHomogenizationCurve(0)).toBe(0);
+    expect(evaluateAutoMixHomogenizationCurve(0.15)).toBe(0);
+    expect(evaluateAutoMixHomogenizationCurve(Number.NaN)).toBe(0);
+
+    // 2. Gentle onset, monotonic ramp, >99% converged by t = 0.90..0.95
+    const c25 = evaluateAutoMixHomogenizationCurve(0.25);
+    const c50 = evaluateAutoMixHomogenizationCurve(0.5);
+    const c75 = evaluateAutoMixHomogenizationCurve(0.75);
+    const c90 = evaluateAutoMixHomogenizationCurve(0.9);
+    const c95 = evaluateAutoMixHomogenizationCurve(0.95);
+    const c100 = evaluateAutoMixHomogenizationCurve(1.0);
+
+    expect(c25).toBeGreaterThan(0);
+    expect(c25).toBeLessThan(0.08);
+    expect(c50).toBeGreaterThan(0.25);
+    expect(c50).toBeLessThan(0.55);
+    expect(c75).toBeGreaterThan(0.8);
+    expect(c90).toBeGreaterThan(0.99);
+    expect(c95).toBeGreaterThanOrEqual(0.995);
+    expect(c100).toBe(1);
+
+    // 3. Exact telescoping convergence across 30fps, 60fps, and 120Hz ProMotion frame counts
+    for (const frameCount of [20, 41, 82]) {
+      let remaining = 1;
+      let prevT = 0;
+      let residualAt90 = 1;
+      for (let i = 1; i <= frameCount; i++) {
+        const currT = i / frameCount;
+        const step = computeAutoMixHomogenizationStep(prevT, currT);
+        expect(step).toBeGreaterThanOrEqual(0);
+        expect(step).toBeLessThanOrEqual(1);
+        remaining *= 1 - step;
+        if (prevT < 0.9 && currT >= 0.9) {
+          residualAt90 = remaining;
+        }
+        prevT = currT;
+      }
+      // On max 255-unit contrast, remaining color jump after t=0.90 is <= 2 RGB levels
+      expect(residualAt90 * 255).toBeLessThanOrEqual(2.0);
+      expect(remaining).toBeLessThan(1e-9);
+    }
+  });
+
+  it('caps 3x Retina iPhone DPR to MAX_SLAB_DPR and repaints on visibilitychange / BFCache pageshow', () => {
+    const docListeners = new Map<string, Set<EventListener>>();
+    const winListeners = new Map<string, Set<EventListener>>();
+
+    const fakeCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      drawImage: vi.fn(),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      setTransform: vi.fn(),
+      scale: vi.fn(),
+      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(32 * 32 * 4) })),
+    };
+    const mockDoc = {
+      visibilityState: 'visible',
+      createElement: vi.fn(() => ({
+        width: 0,
+        height: 0,
+        getContext: () => fakeCtx,
+      })),
+      addEventListener: vi.fn((ev: string, fn: EventListener) => {
+        if (!docListeners.has(ev)) docListeners.set(ev, new Set());
+        docListeners.get(ev)!.add(fn);
+      }),
+      removeEventListener: vi.fn((ev: string, fn: EventListener) => {
+        docListeners.get(ev)?.delete(fn);
+      }),
+    };
+    const mockWin = {
+      devicePixelRatio: 3,
+      addEventListener: vi.fn((ev: string, fn: EventListener) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+        winListeners.get(ev)!.add(fn);
+      }),
+      removeEventListener: vi.fn((ev: string, fn: EventListener) => {
+        winListeners.get(ev)?.delete(fn);
+      }),
+    };
+
+    vi.stubGlobal('document', mockDoc);
+    vi.stubGlobal('window', mockWin);
+
+    try {
+      const canvas = {
+        width: 390,
+        height: 460,
+        getBoundingClientRect: () => ({ width: 390, height: 460 }),
+        getContext: vi.fn((type: string) => (type === '2d' ? fakeCtx : null)),
+      } as unknown as HTMLCanvasElement;
+
+      const engine = new SlabEngine();
+      engine.mount(canvas, { surfaceColor: '#EFECE6', autoResize: false, preferredBackend: 'canvas2d' });
+      expect(engine.getRendererBackend()).toBe('canvas2d');
+      expect(engine.getDpr()).toBe(MAX_SLAB_DPR);
+
+      const fillsBefore = fakeCtx.fillRect.mock.calls.length;
+      // Returning from iOS app switcher triggers repaint
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn({} as Event);
+      }
+      expect(fakeCtx.fillRect.mock.calls.length).toBeGreaterThan(fillsBefore);
+
+      // Returning from iOS Safari BFCache (pageshow.persisted = true) triggers repaint
+      const fillsBeforePageShow = fakeCtx.fillRect.mock.calls.length;
+      for (const fn of winListeners.get('pageshow') ?? []) {
+        fn({ persisted: true } as unknown as Event);
+      }
+      expect(fakeCtx.fillRect.mock.calls.length).toBeGreaterThan(fillsBeforePageShow);
+
+      engine.destroy();
+      expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+      expect(winListeners.get('pageshow')?.size ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -105,9 +105,47 @@ interface SwirlAnimState {
   wobbleSeed: number;
   lastX: number;
   lastY: number;
+  lastT: number;
   lastMs: number;
   onFrame?: (frame: SwirlReplayFrame) => void;
   resolve: () => void;
+}
+
+const AUTO_MIX_HOMOG_START_T = 0.15;
+const AUTO_MIX_HOMOG_END_T = 0.95;
+const AUTO_MIX_HOMOG_END_TARGET = 0.996;
+
+/**
+ * Cumulative homogenization fraction C(t) in [0, 1] across an Auto-Mix knife swirl.
+ * - [0, 0.15]: 0 (distinct pigments marbelize naturally under the initial cut)
+ * - (0.15, 0.95]: smooth C2 quintic ramp to 0.996 (>99.5% converged before blade lift-off)
+ * - (0.95, 1.0]: gentle final closure to 1.0 so t = 1.0 has zero visible snap.
+ */
+export function evaluateAutoMixHomogenizationCurve(t: number): number {
+  if (!Number.isFinite(t) || t <= AUTO_MIX_HOMOG_START_T) return 0;
+  if (t >= 1) return 1;
+  if (t >= AUTO_MIX_HOMOG_END_T) {
+    const tailU = (t - AUTO_MIX_HOMOG_END_T) / (1 - AUTO_MIX_HOMOG_END_T);
+    return AUTO_MIX_HOMOG_END_TARGET + (1 - AUTO_MIX_HOMOG_END_TARGET) * tailU;
+  }
+  const u = (t - AUTO_MIX_HOMOG_START_T) / (AUTO_MIX_HOMOG_END_T - AUTO_MIX_HOMOG_START_T);
+  const smoother = u * u * u * (u * (u * 6 - 15) + 10);
+  return AUTO_MIX_HOMOG_END_TARGET * smoother;
+}
+
+/**
+ * Frame-rate-independent per-frame blend step so telescoping `mix(c, target, step)`
+ * from `prevT` to `currT` matches `evaluateAutoMixHomogenizationCurve(currT)` identically
+ * across 60Hz, 120Hz ProMotion, and reduced-motion durations.
+ */
+export function computeAutoMixHomogenizationStep(prevT: number, currT: number): number {
+  const cPrev = evaluateAutoMixHomogenizationCurve(prevT);
+  const cCurr = evaluateAutoMixHomogenizationCurve(currT);
+  if (cCurr <= cPrev) return 0;
+  if (cCurr >= 1) return 1;
+  const remPrev = 1 - cPrev;
+  if (remPrev <= 1e-6) return 1;
+  return clamp(1 - (1 - cCurr) / remPrev, 0, 1);
 }
 
 type ActiveAnim =
@@ -150,6 +188,7 @@ export class SlabEngine {
   private canvas: HTMLCanvasElement | null = null;
   private renderer: SlabRenderer | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private lifecycleAttached = false;
 
   private surfaceHex = DEFAULT_SURFACE_HEX;
   private surfaceRgb: RgbTuple = hexToSRGB(DEFAULT_SURFACE_HEX);
@@ -221,6 +260,41 @@ export class SlabEngine {
         this.resize(w, h, currentDpr);
       });
       this.resizeObserver.observe(canvas);
+    }
+
+    this.attachVisibilityListeners();
+  }
+
+  private readonly handleVisibilityRestore = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!this.renderer || !this.canvas) return;
+    this.requestFrame();
+  };
+
+  private readonly handlePageShow = (ev: PageTransitionEvent): void => {
+    if (!ev.persisted || !this.renderer || !this.canvas) return;
+    this.requestFrame();
+  };
+
+  private attachVisibilityListeners(): void {
+    if (this.lifecycleAttached) return;
+    this.lifecycleAttached = true;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityRestore);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', this.handlePageShow);
+    }
+  }
+
+  private detachVisibilityListeners(): void {
+    if (!this.lifecycleAttached) return;
+    this.lifecycleAttached = false;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityRestore);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pageshow', this.handlePageShow);
     }
   }
 
@@ -519,7 +593,10 @@ export class SlabEngine {
     }
 
     if (this.renderer) {
-      const pullStrength = clamp((0.18 + resolvedSpeed * 0.11) * safePressure, 0.18, 0.56);
+      const isSwirl = this.activeAnim?.kind === 'swirl';
+      const pullStrength = isSwirl
+        ? clamp((0.30 + resolvedSpeed * 0.14) * safePressure, 0.30, 0.68)
+        : clamp((0.18 + resolvedSpeed * 0.11) * safePressure, 0.18, 0.56);
       const strokeParams: KnifeStrokeParams = {
         x0: cx0,
         y0: cy0,
@@ -631,7 +708,9 @@ export class SlabEngine {
       const steps = 44;
       let prevX = startPt.x;
       let prevY = startPt.y;
+      let prevT = 0;
       const stepDtSec = safeDuration / 1000 / steps;
+      const finalRgb = this.targetRgb ?? this.computeWeightedAverageRgb();
       for (let i = 1; i <= steps; i++) {
         const rawT = i / steps;
         const pathT = this.easeSwirlPath(rawT, style);
@@ -656,6 +735,15 @@ export class SlabEngine {
         const speed = clamp((dist / Math.max(0.008, stepDtSec)) * 0.85, 0.08, 1.45);
         const pressure = this.evalSwirlPressure(rawT, style);
         this.strokeSegment(prevX, prevY, pt.x, pt.y, pressure);
+        const homogStep = computeAutoMixHomogenizationStep(prevT, rawT);
+        if (finalRgb && homogStep > 0) {
+          this.renderer?.applyFinishBlend(finalRgb, homogStep, 0);
+          for (const dab of this.dabs) {
+            dab.rgb = lerpRgb(dab.rgb, finalRgb, homogStep);
+            dab.mixedAmount = Math.max(dab.mixedAmount, evaluateAutoMixHomogenizationCurve(rawT));
+          }
+          this.knifeTipRgb = lerpRgb(this.knifeTipRgb, finalRgb, homogStep);
+        }
         onFrame?.({
           progress: rawT,
           bladeX: pt.x,
@@ -669,6 +757,7 @@ export class SlabEngine {
         });
         prevX = pt.x;
         prevY = pt.y;
+        prevT = rawT;
       }
       this.smoothFinishBlend();
       return Promise.resolve();
@@ -692,6 +781,7 @@ export class SlabEngine {
         wobbleSeed,
         lastX: startPt.x,
         lastY: startPt.y,
+        lastT: 0,
         lastMs: startMs,
         onFrame,
         resolve,
@@ -1006,6 +1096,8 @@ export class SlabEngine {
     this.cancelLoop();
     this.activeAnim = null;
     this.pendingStrokes.length = 0;
+
+    this.detachVisibilityListeners();
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -1485,8 +1577,25 @@ export class SlabEngine {
         const angle = dist > 1e-5 ? Math.atan2(dy, dx) : 0;
         const pressure = this.evalSwirlPressure(rawT, anim.style);
         this.strokeSegment(anim.lastX, anim.lastY, pt.x, pt.y, pressure);
+        this.flushPendingStrokes();
+
+        // Smooth progressive homogenization preserves oil impasto ridges/normals while
+        // eliminating any color snap when the swirl finishes at t = 1.0.
+        const finalRgb = this.targetRgb ?? this.computeWeightedAverageRgb();
+        const homogStep = computeAutoMixHomogenizationStep(anim.lastT, rawT);
+        if (finalRgb && homogStep > 0) {
+          this.renderer.applyFinishBlend(finalRgb, homogStep, 0);
+          const cumHomog = evaluateAutoMixHomogenizationCurve(rawT);
+          for (const dab of this.dabs) {
+            dab.rgb = lerpRgb(dab.rgb, finalRgb, homogStep);
+            dab.mixedAmount = Math.max(dab.mixedAmount, cumHomog);
+          }
+          this.knifeTipRgb = lerpRgb(this.knifeTipRgb, finalRgb, homogStep);
+        }
+
         anim.lastX = pt.x;
         anim.lastY = pt.y;
+        anim.lastT = rawT;
         anim.lastMs = now;
 
         anim.onFrame?.({
@@ -1504,9 +1613,8 @@ export class SlabEngine {
         if (rawT >= 1) {
           this.activeAnim = null;
           this.flushPendingStrokes();
-          const finalRgb = this.targetRgb ?? this.computeWeightedAverageRgb();
           if (finalRgb) {
-            this.renderer.applyFinishBlend(finalRgb, 1.0);
+            this.renderer.applyFinishBlend(finalRgb, 1.0, 0);
           }
           for (const dab of this.dabs) {
             if (finalRgb) dab.rgb = [...finalRgb];

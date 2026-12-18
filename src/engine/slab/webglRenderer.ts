@@ -82,7 +82,7 @@ void main() {
   vec2 d = vUv - uCenter;
   d.x *= uAspect;
   float dist = length(d);
-  float theta = atan(d.y, d.x);
+  float theta = dist > 1e-5 ? atan(d.y, d.x) : 0.0;
 
   // Soft, organic heavy-body acrylic mound silhouette (no rigid polygons or spiral stamps)
   vec2 dir = dist > 1e-5 ? d / dist : vec2(1.0, 0.0);
@@ -100,7 +100,8 @@ void main() {
 
   // Smooth creamy dome with a soft squeezed crown and plump rolled margin
   float mask = 1.0 - smoothstep(0.84, 1.02, normDist);
-  float dome = pow(max(0.0, 1.0 - normDist * normDist), 0.62);
+  float domeBase = max(0.0, 1.0 - normDist * normDist);
+  float dome = domeBase > 1e-5 ? pow(domeBase, 0.62) : 0.0;
 
   vec2 peakDir = vec2(cos(uSeed * 6.28318), sin(uSeed * 6.28318));
   vec2 localP = d / r;
@@ -191,14 +192,15 @@ void main() {
   float speedFactor = clamp(uSpeed * 1.45, 0.35, 1.65);
   float advectDist = min(segLen * 0.84, halfW * 1.05) * bladeMask * speedFactor * shearProfile;
   float curl = sin(clamp(perpNorm, -1.0, 1.0) * 3.14159265) * 0.20 * bladeMask;
+  float safeAspect = max(0.001, uAspect);
   vec2 offsetAspect = -dirAspect * advectDist + perpAspect * (advectDist * curl);
-  vec2 sampleUv = clamp(vUv + vec2(offsetAspect.x / uAspect, offsetAspect.y), 0.001, 0.999);
+  vec2 sampleUv = clamp(vUv + vec2(offsetAspect.x / safeAspect, offsetAspect.y), 0.001, 0.999);
 
   vec4 advColor = texture(uColorTex, sampleUv);
   vec4 advHeight = texture(uHeightTex, sampleUv);
 
   // Gentle 2-tap transverse ribbon diffusion keeps marbled streaks creamy instead of aliased
-  vec2 perpUv = vec2(perpAspect.x / uAspect, perpAspect.y) * max(uTexelSize.x, uTexelSize.y) * 1.25;
+  vec2 perpUv = vec2(perpAspect.x / safeAspect, perpAspect.y) * max(uTexelSize.x, uTexelSize.y) * 1.25;
   vec4 advSideA = texture(uColorTex, clamp(sampleUv + perpUv, 0.001, 0.999));
   vec4 advSideB = texture(uColorTex, clamp(sampleUv - perpUv, 0.001, 0.999));
   float sideW = (step(0.02, advSideA.a) + step(0.02, advSideB.a)) * 0.14;
@@ -306,6 +308,7 @@ uniform sampler2D uColorTex;
 uniform sampler2D uHeightTex;
 uniform vec3 uTargetColor;
 uniform float uBlendStep;
+uniform float uHeightSmooth;
 uniform vec2 uTexelSize;
 
 layout(location = 0) out vec4 outColor;
@@ -321,26 +324,33 @@ void main() {
     return;
   }
 
+  float stepClamped = clamp(uBlendStep, 0.0, 1.0);
   // Converge paint color smoothly to exact analytical Kubelka-Munk target color
-  vec3 nextRgb = mix(c.rgb, uTargetColor, clamp(uBlendStep, 0.0, 1.0));
+  vec3 nextRgb = mix(c.rgb, uTargetColor, stepClamped);
 
-  // Gently smooth height spikes into a creamy blended puddle while retaining soft edges
-  float hL = texture(uHeightTex, vUv - vec2(uTexelSize.x, 0.0)).r;
-  float hR = texture(uHeightTex, vUv + vec2(uTexelSize.x, 0.0)).r;
-  float hD = texture(uHeightTex, vUv - vec2(0.0, uTexelSize.y)).r;
-  float hU = texture(uHeightTex, vUv + vec2(0.0, uTexelSize.y)).r;
-  float avgH = (h.r * 2.0 + hL + hR + hD + hU) / 6.0;
+  float hs = clamp(uHeightSmooth, 0.0, 1.0);
+  if (hs > 0.001) {
+    // Gently smooth height spikes into a creamy blended puddle while retaining soft edges
+    float hL = texture(uHeightTex, vUv - vec2(uTexelSize.x, 0.0)).r;
+    float hR = texture(uHeightTex, vUv + vec2(uTexelSize.x, 0.0)).r;
+    float hD = texture(uHeightTex, vUv - vec2(0.0, uTexelSize.y)).r;
+    float hU = texture(uHeightTex, vUv + vec2(0.0, uTexelSize.y)).r;
+    float avgH = (h.r * 2.0 + hL + hR + hD + hU) / 6.0;
 
-  float nextH = mix(h.r, avgH, uBlendStep * 0.45);
-  float nextMicro = mix(h.g, 0.5, uBlendStep * 0.72);
+    float nextH = mix(h.r, avgH, hs * 0.45);
+    float nextMicro = mix(h.g, 0.5, hs * 0.72);
+    outHeight = vec4(nextH, nextMicro, 1.0, max(h.a, 0.88));
+  } else {
+    // Preserve oil impasto ridge height, micro-texture, and wet specular sheen verbatim
+    outHeight = vec4(h.r, h.g, max(h.b, stepClamped), h.a);
+  }
 
   outColor = vec4(nextRgb, c.a);
-  outHeight = vec4(nextH, nextMicro, 1.0, max(h.a, 0.88));
 }
 `;
 
 const DOWNSAMPLE_FRAG = `#version 300 es
-precision mediump float;
+precision highp float;
 
 in vec2 vUv;
 uniform sampler2D uColorTex;
@@ -393,15 +403,17 @@ uniform float uCutProgress; // < 0 when inactive, 0..1 during toss-half sweep
 out vec4 fragColor;
 
 vec3 srgbToLinear(vec3 c) {
-  vec3 lo = c / 12.92;
-  vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
-  return mix(lo, hi, step(vec3(0.04045), c));
+  vec3 safeC = clamp(c, 0.0, 1.0);
+  vec3 lo = safeC / 12.92;
+  vec3 hi = pow(max((safeC + 0.055) / 1.055, vec3(1e-6)), vec3(2.4));
+  return mix(lo, hi, step(vec3(0.04045), safeC));
 }
 
 vec3 linearToSrgb(vec3 c) {
-  vec3 lo = c * 12.92;
-  vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
-  return mix(lo, hi, step(vec3(0.0031308), c));
+  vec3 safeC = clamp(c, 0.0, 1.0);
+  vec3 lo = safeC * 12.92;
+  vec3 hi = 1.055 * pow(max(safeC, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
+  return mix(lo, hi, step(vec3(0.0031308), safeC));
 }
 
 float heightAt(vec2 uv) {
@@ -448,9 +460,10 @@ vec4 shadePaintAt(vec2 uv) {
 
   float slopeMag = length(grad);
   float slopeGate = smoothstep(0.03, 0.20, slopeMag);
-  float ndh = max(dot(N, H), 0.0);
-  float creamySpec = max(0.0, pow(ndh, 32.0) - pow(H.z, 32.0));
-  float velvetSheen = max(0.0, pow(ndh, 10.0) - pow(H.z, 10.0));
+  float ndh = max(dot(N, H), 1e-5);
+  float hz = max(H.z, 1e-5);
+  float creamySpec = max(0.0, pow(ndh, 32.0) - pow(hz, 32.0));
+  float velvetSheen = max(0.0, pow(ndh, 10.0) - pow(hz, 10.0));
   float wet = clamp(h.a, 0.0, 1.0);
   float spec = (creamySpec * 0.17 + velvetSheen * 0.055) * slopeGate * wet;
 
@@ -571,6 +584,7 @@ interface FinishUniforms {
   heightTex: WebGLUniformLocation | null;
   targetColor: WebGLUniformLocation | null;
   blendStep: WebGLUniformLocation | null;
+  heightSmooth: WebGLUniformLocation | null;
   texelSize: WebGLUniformLocation | null;
 }
 
@@ -850,6 +864,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
       heightTex: gl.getUniformLocation(this.finishProg, 'uHeightTex'),
       targetColor: gl.getUniformLocation(this.finishProg, 'uTargetColor'),
       blendStep: gl.getUniformLocation(this.finishProg, 'uBlendStep'),
+      heightSmooth: gl.getUniformLocation(this.finishProg, 'uHeightSmooth'),
       texelSize: gl.getUniformLocation(this.finishProg, 'uTexelSize'),
     };
 
@@ -1212,15 +1227,23 @@ export class WebGLSlabRenderer implements SlabRenderer {
     }
   }
 
-  applyFinishBlend(targetRgb: ReadonlyRgbTuple, blendStep: number): void {
+  applyFinishBlend(
+    targetRgb: ReadonlyRgbTuple,
+    blendStep: number,
+    heightSmooth = blendStep,
+  ): void {
     const loc = this.finishLoc;
     if (!loc || !this.buffers) return;
+    const safeBlend = Math.max(0, Math.min(1, blendStep));
+    const safeHeight = Math.max(0, Math.min(1, heightSmooth));
+    if (safeBlend <= 0 && safeHeight <= 0) return;
     const texelX = 1 / this.buffers.width;
     const texelY = 1 / this.buffers.height;
 
     this.runSimPass(this.finishProg, loc.colorTex, loc.heightTex, (gl) => {
       gl.uniform3f(loc.targetColor, targetRgb[0] / 255, targetRgb[1] / 255, targetRgb[2] / 255);
-      gl.uniform1f(loc.blendStep, blendStep);
+      gl.uniform1f(loc.blendStep, safeBlend);
+      gl.uniform1f(loc.heightSmooth, safeHeight);
       gl.uniform2f(loc.texelSize, texelX, texelY);
     });
   }

@@ -17,6 +17,8 @@ export {
   AUTO_MIX_SWIRL_DURATION_MS,
   SWIRL_CHOREOGRAPHY_STYLES,
   MAX_SLAB_SNAPSHOTS,
+  evaluateAutoMixHomogenizationCurve,
+  computeAutoMixHomogenizationStep,
 } from './SlabEngine';
 export { WebGLSlabRenderer } from './webglRenderer';
 export { Canvas2DSlabRenderer } from './canvas2dRenderer';

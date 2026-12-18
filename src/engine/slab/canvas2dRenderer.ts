@@ -237,9 +237,10 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     }
   }
 
-  applyFinishBlend(targetRgb: ReadonlyRgbTuple, blendStep: number): void {
+  applyFinishBlend(targetRgb: ReadonlyRgbTuple, blendStep: number, _heightSmooth?: number): void {
     if (!this.paintCtx) return;
-    const alpha = Math.max(0.05, Math.min(1, blendStep));
+    const alpha = Math.max(0, Math.min(1, blendStep));
+    if (alpha <= 0) return;
     this.paintCtx.save();
     this.paintCtx.globalCompositeOperation = 'source-atop';
     this.paintCtx.fillStyle = rgbCss(targetRgb, alpha);
