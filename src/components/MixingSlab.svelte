@@ -8,6 +8,7 @@
   } from '../engine/slab';
   import type { Handedness } from '../lib/gameState';
   import { audioBridge } from '../lib/audioBridge';
+  import { logStudioEvent } from '../lib/diagnostics';
   import { STUDIO_ASSETS, STUDIO_ASSET_ANCHORS } from '../lib/studioAssets';
 
   export interface SlabPlopEvent {
@@ -42,6 +43,8 @@
     onFirstInteraction: () => void;
     onAutoMix?: () => void;
     onSlabEl?: (el: HTMLDivElement | null) => void;
+    onContextLost?: () => void;
+    onContextRestored?: () => void;
   }
 
   let {
@@ -62,6 +65,8 @@
     onFirstInteraction,
     onAutoMix,
     onSlabEl,
+    onContextLost,
+    onContextRestored,
   }: Props = $props();
 
   // Rendered CSS size of knife-hero.webp (natural 505x512)
@@ -182,7 +187,34 @@
 
   onMount(() => {
     if (!canvasEl) return;
-    slab.mount(canvasEl, { surfaceColor: surfaceHex });
+    slab.mount(canvasEl, {
+      surfaceColor: surfaceHex,
+      onContextLost: () => {
+        logStudioEvent('webgl_context_lost', {
+          backend: slab.getRendererBackend(),
+          vol: slab.getVolume(),
+          snaps: slab.getSnapshotCount(),
+        });
+        onContextLost?.();
+      },
+      onContextRestored: () => {
+        const info = slab.getWebGLInfo();
+        logStudioEvent('webgl_context_restored', {
+          epoch: info.contextEpoch,
+          halfFloat: info.activeHalfFloat,
+          vol: slab.getVolume(),
+          snaps: slab.getSnapshotCount(),
+        });
+        onContextRestored?.();
+      },
+    });
+    const info = slab.getWebGLInfo();
+    logStudioEvent('webgl_init', {
+      backend: info.backend,
+      halfFloatFbo: info.halfFloatFbo,
+      activeHalfFloat: info.activeHalfFloat,
+      sim: `${info.simWidth}x${info.simHeight}`,
+    });
   });
 
   onDestroy(() => {

@@ -1,6 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { audioBridge } from '../lib/audioBridge';
+  import {
+    formatBugReportText,
+    type RuntimeDiagnosticsReport,
+  } from '../lib/diagnostics';
   import type { DarkMatMode, Handedness, ThemeMode } from '../lib/gameState';
 
   export type SettingsTab = 'settings' | 'guide';
@@ -21,6 +25,8 @@
     onToggleVibration: (enabled: boolean) => void;
     onReplayTour: () => void;
     onResetProgress: () => void;
+    getDiagnostics?: () => RuntimeDiagnosticsReport;
+    onNotify?: (message: string) => void;
     onClose: () => void;
   }
 
@@ -40,6 +46,8 @@
     onToggleVibration,
     onReplayTour,
     onResetProgress,
+    getDiagnostics,
+    onNotify,
     onClose,
   }: Props = $props();
 
@@ -49,6 +57,10 @@
   let isOpen = $state(false);
   let isClosing = $state(false);
   let confirmingReset = $state(false);
+  let showBugComposer = $state(false);
+  let bugNote = $state('');
+  let showDiagnosticsPreview = $state(false);
+  let diagnosticsSnapshot = $state<RuntimeDiagnosticsReport | null>(null);
   let holdingReset = $state(false);
   let resetHoldProgress = $state(0);
   let resetHoldRaf: number | null = null;
@@ -188,6 +200,100 @@
     requestClose(() => {
       onResetProgress();
     });
+  }
+
+  const canNativeShare = $derived(
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function',
+  );
+
+  const formattedBugReport = $derived(
+    diagnosticsSnapshot ? formatBugReportText(bugNote, diagnosticsSnapshot) : '',
+  );
+
+  function openBugComposer() {
+    audioBridge.onButtonTap();
+    if (!showBugComposer) {
+      diagnosticsSnapshot = getDiagnostics?.() ?? null;
+      showBugComposer = true;
+    } else {
+      showBugComposer = false;
+      showDiagnosticsPreview = false;
+    }
+  }
+
+  function refreshDiagnostics(): RuntimeDiagnosticsReport | null {
+    const fresh = getDiagnostics?.() ?? diagnosticsSnapshot;
+    diagnosticsSnapshot = fresh;
+    return fresh;
+  }
+
+  async function handleCopyBugReport() {
+    audioBridge.onButtonTap();
+    const diag = refreshDiagnostics();
+    if (!diag) return;
+    const text = formatBugReportText(bugNote, diag);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else if (typeof document !== 'undefined') {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      onNotify?.('Copied — paste in chat to send');
+    } catch {
+      onNotify?.('Could not copy — try Download .json');
+    }
+  }
+
+  async function handleShareBugReport() {
+    audioBridge.onButtonTap();
+    const diag = refreshDiagnostics();
+    if (!diag || typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      return;
+    }
+    const text = formatBugReportText(bugNote, diag);
+    try {
+      await navigator.share({
+        title: 'Splotch Feedback & Bug Report',
+        text,
+      });
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        await handleCopyBugReport();
+      }
+    }
+  }
+
+  function handleDownloadDiagnosticsJson() {
+    audioBridge.onButtonTap();
+    const diag = refreshDiagnostics();
+    if (!diag || typeof document === 'undefined' || typeof URL === 'undefined') return;
+    const payload = JSON.stringify(
+      {
+        note: bugNote.trim() || null,
+        diagnostics: diag,
+      },
+      null,
+      2,
+    );
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateStamp = diag.capturedAt.slice(0, 10);
+    a.href = url;
+    a.download = `splotch-diagnostics-${dateStamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify?.('Downloaded diagnostics .json');
   }
 
   function handleReplayTour() {
@@ -555,7 +661,107 @@
             </button>
           </section>
 
-          <!-- 5. Progress & Data (Two-Step Inline Reset) -->
+          <!-- 5. Feedback & Bug Report -->
+          {#if getDiagnostics}
+            <section
+              class="rounded-[18px] border p-3.5"
+              style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
+            >
+              <div class="flex items-center justify-between gap-2.5">
+                <div class="min-w-0">
+                  <h3 class="font-display text-[14px] font-black leading-tight">
+                    Feedback &amp; Bug Report
+                  </h3>
+                  <p class="mt-0.5 font-meta text-[11px] font-medium leading-snug opacity-65">
+                    Share an idea or attach session logs to help fix device issues
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-bug-report-toggle="true"
+                  aria-expanded={showBugComposer}
+                  class="tactile-btn h-9 shrink-0 whitespace-nowrap rounded-full px-3 text-[12px]"
+                  onclick={openBugComposer}
+                >
+                  {showBugComposer ? 'Hide' : 'Report a Bug / Send Feedback'}
+                </button>
+              </div>
+
+              {#if showBugComposer}
+                <div class="mt-3 space-y-2.5">
+                  <textarea
+                    bind:value={bugNote}
+                    rows="3"
+                    placeholder="Describe what went wrong or share feedback…"
+                    aria-label="Describe what went wrong or share feedback"
+                    class="w-full resize-none rounded-[14px] border px-3 py-2 font-meta text-[12.5px] leading-snug focus:outline-none"
+                    style="background-color: var(--studio-surface); border-color: var(--studio-hairline); color: var(--studio-ink);"
+                  ></textarea>
+
+                  {#if diagnosticsSnapshot}
+                    <div
+                      class="rounded-[12px] border"
+                      style="background-color: var(--studio-surface); border-color: var(--studio-hairline);"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={showDiagnosticsPreview}
+                        class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-meta text-[11px] font-bold opacity-80"
+                        onclick={() => {
+                          audioBridge.onButtonTap();
+                          refreshDiagnostics();
+                          showDiagnosticsPreview = !showDiagnosticsPreview;
+                        }}
+                      >
+                        <span class="truncate">
+                          Attached session diagnostics ({diagnosticsSnapshot.events.length} events ·
+                          device &amp; WebGL info)
+                        </span>
+                        <span class="shrink-0 opacity-65">
+                          {showDiagnosticsPreview ? '▲' : '▼'}
+                        </span>
+                      </button>
+
+                      {#if showDiagnosticsPreview}
+                        <pre
+                          class="max-h-40 overflow-auto border-t px-3 py-2 font-mono text-[10px] leading-relaxed opacity-80 whitespace-pre-wrap break-words"
+                          style="border-color: var(--studio-hairline);"
+                        >{formattedBugReport}</pre>
+                      {/if}
+                    </div>
+                  {/if}
+
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      class="tactile-btn tactile-btn-primary h-9 rounded-full px-3.5 text-[12px]"
+                      onclick={handleCopyBugReport}
+                    >
+                      Copy Report
+                    </button>
+                    {#if canNativeShare}
+                      <button
+                        type="button"
+                        class="tactile-btn h-9 rounded-full px-3.5 text-[12px]"
+                        onclick={handleShareBugReport}
+                      >
+                        Share
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="tactile-btn h-9 rounded-full px-3 text-[12px]"
+                      onclick={handleDownloadDiagnosticsJson}
+                    >
+                      Download .json
+                    </button>
+                  </div>
+                </div>
+              {/if}
+            </section>
+          {/if}
+
+          <!-- 6. Progress & Data (Two-Step Inline Reset) -->
           <section
             class="rounded-[18px] border p-3.5"
             style="border-color: rgba(225, 29, 72, 0.24); background-color: rgba(225, 29, 72, 0.05);"

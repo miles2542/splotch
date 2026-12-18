@@ -30,6 +30,11 @@
   } from './engine/slab';
   import { audioBridge, mountAudioEngine } from './lib/audioBridge';
   import {
+    captureRuntimeDiagnostics,
+    installGlobalErrorCapture,
+    logStudioEvent,
+  } from './lib/diagnostics';
+  import {
     computeClosenessArc,
     createCustomTarget,
     createEndlessTarget,
@@ -100,6 +105,7 @@
   let queuedDabs = $state<QueuedDab[]>([]);
   let autoMixToken = 0;
   let queuedDabTimers: ReturnType<typeof setTimeout>[] = [];
+  let didReplayOptimalSinceMix = false;
 
   let fullShakeKey = $state(0);
 
@@ -149,8 +155,10 @@
   const swatchCount = $derived(Object.keys(persisted.swatchbook).length);
 
   let unmountAudio: (() => void) | null = null;
+  let uninstallErrorCapture: (() => void) | null = null;
 
   onMount(() => {
+    uninstallErrorCapture = installGlobalErrorCapture();
     unmountAudio = mountAudioEngine({
       initialMuted: persisted.settings.muted,
       initialVolume: persisted.settings.volume,
@@ -178,6 +186,8 @@
       tourAutoTimer = null;
     }
     clearPendingTimers();
+    uninstallErrorCapture?.();
+    uninstallErrorCapture = null;
     unmountAudio?.();
     unmountAudio = null;
   });
@@ -208,13 +218,19 @@
     };
   }
 
+  function cancelQueuedDabs() {
+    autoMixToken += 1;
+    queuedDabs = [];
+    for (const id of queuedDabTimers) clearTimeout(id);
+    queuedDabTimers = [];
+  }
+
   function clearPendingTimers() {
     replayToken += 1;
-    autoMixToken += 1;
+    cancelQueuedDabs();
     slab.cancelSwirlMix();
     isAutoMixing = false;
     autoMixKnifePose = null;
-    queuedDabs = [];
     replayKnifePose = null;
     audioBridge.onKnifeEnd();
     if (finishTimer) {
@@ -227,10 +243,8 @@
     }
     for (const id of replayTimers) clearTimeout(id);
     for (const id of dropTimers) clearTimeout(id);
-    for (const id of queuedDabTimers) clearTimeout(id);
     replayTimers = [];
     dropTimers = [];
-    queuedDabTimers = [];
     tubeSqueezeEvent = null;
     plopEvents = [];
   }
@@ -262,7 +276,7 @@
     return hex;
   }
 
-  function rebuildSlabFromMix(nextMix: PigmentMix) {
+  function rebuildSlabFromMix(nextMix: PigmentMix, opts?: { blended?: boolean }) {
     slab.clear({ recordSnapshot: false, clearHistory: true });
     const hex = syncTargetColorToSlab(nextMix);
 
@@ -279,12 +293,16 @@
 
     if (hex) {
       slab.setTargetColor(hexToSRGB(hex));
+      if (opts?.blended) {
+        slab.smoothFinishBlend();
+      }
     }
     syncBlendFromSlab();
   }
 
   function resetRound(nextTarget: ActiveTarget) {
     clearPendingTimers();
+    didReplayOptimalSinceMix = false;
     isFinishing = false;
     isReplayingOptimal = false;
     showBreakdown = false;
@@ -302,11 +320,13 @@
     } else {
       resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe));
     }
+    logStudioEvent('mode_change', { mode, target: target.hex });
   }
 
   function handleSelectVibe(vibe: StudioVibe) {
     updateSettings({ endlessVibe: vibe });
     resetRound(createEndlessTarget(undefined, vibe));
+    logStudioEvent('vibe_change', { vibe, target: target.hex });
     const vibeDef = STUDIO_VIBE_BY_ID[vibe];
     showToast(`Switched to ${vibeDef.label}`, { durationMs: 2000 });
   }
@@ -314,6 +334,7 @@
   function handleSelectCustomColor(hex: string, source: 'picker' | 'photo') {
     const customTarget = createCustomTarget(hex, source);
     resetRound(customTarget);
+    logStudioEvent('mode_change', { mode: 'custom', source, target: customTarget.hex });
     showToast(
       source === 'photo'
         ? `Sampled ${customTarget.colorName}`
@@ -375,6 +396,12 @@
     const placement = slab.dropDab(hexToSRGB(pigment.hex));
     syncBlendFromSlab();
     spawnTubeSqueezeAndPlop(pigment.hex, placement.x, placement.y);
+    logStudioEvent('add_dab', {
+      pigment: pigment.id,
+      vol: totalVolume(nextMix),
+      hist: nextMix.history.length,
+      snaps: slab.getSnapshotCount(),
+    });
 
     audioBridge.onDab(index, totalVolume(nextMix));
   }
@@ -425,6 +452,11 @@
     const myToken = ++autoMixToken;
     isAutoMixing = true;
     queuedDabs = [];
+    logStudioEvent('auto_mix', {
+      vol: totalVolume(mix),
+      hist: mix.history.length,
+      snaps: slab.getSnapshotCount(),
+    });
     audioBridge.onKnifeStart();
 
     let lastAudioMs = 0;
@@ -459,6 +491,7 @@
 
   function handleUndo() {
     if (mix.history.length === 0 || isFinishing || isReplayingOptimal || isAutoMixing) return;
+    cancelQueuedDabs();
     audioBridge.unlock();
     activeToast = null;
 
@@ -470,17 +503,29 @@
     } else {
       rebuildSlabFromMix(nextMix);
     }
+    logStudioEvent('undo', {
+      vol: totalVolume(nextMix),
+      hist: nextMix.history.length,
+      snaps: slab.getSnapshotCount(),
+      gpuSnaps: slab.getGpuSnapshotCount(),
+      blended: isBlended,
+    });
     audioBridge.onUndo();
   }
 
   function handleClearSlab() {
     if (isEmpty || isFinishing || isReplayingOptimal || isAutoMixing) return;
+    cancelQueuedDabs();
     audioBridge.unlock();
 
     const nextMix = clearMix(mix);
     mix = nextMix;
     slab.clear();
     isBlended = false;
+    logStudioEvent('clear', {
+      hist: nextMix.history.length,
+      snaps: slab.getSnapshotCount(),
+    });
     audioBridge.onClear();
 
     showToast('Slab cleared', {
@@ -492,6 +537,7 @@
 
   function handleTossHalf() {
     if (!canToss || isFinishing || isReplayingOptimal || isAutoMixing) return;
+    cancelQueuedDabs();
     audioBridge.unlock();
     activeToast = null;
 
@@ -502,6 +548,11 @@
     slab.tossHalf();
     syncBlendFromSlab();
     tossPulseKey += 1;
+    logStudioEvent('toss_half', {
+      vol: totalVolume(nextMix),
+      hist: nextMix.history.length,
+      snaps: slab.getSnapshotCount(),
+    });
     audioBridge.onTossHalf();
   }
 
@@ -535,11 +586,18 @@
     };
     isFinishing = false;
     showBreakdown = true;
+    logStudioEvent('done', {
+      mode: target.mode,
+      score: coaching.score,
+      deltaE: coaching.deltaE,
+      dabs: dabsUsed,
+    });
     audioBridge.onReveal(coaching.score);
   }
 
   function handleDone() {
     if (isEmpty || isFinishing || isReplayingOptimal || isAutoMixing) return;
+    cancelQueuedDabs();
     audioBridge.unlock();
     activeToast = null;
     if (typeof document !== 'undefined') {
@@ -569,6 +627,7 @@
     if (!roundBreakdown) return;
     const optimal = roundBreakdown.optimal;
     clearPendingTimers();
+    didReplayOptimalSinceMix = true;
     const myToken = replayToken;
     showBreakdown = false;
     isReplayingOptimal = true;
@@ -664,6 +723,29 @@
 
   function handleSelectGround(theme: ThemeMode, darkMat?: DarkMatMode) {
     updateSettings(darkMat ? { theme, darkMat } : { theme });
+    logStudioEvent('theme_change', { theme, darkMat: darkMat ?? persisted.settings.darkMat });
+  }
+
+  function getDiagnosticsReport() {
+    return captureRuntimeDiagnostics({
+      mode: target.mode,
+      targetHex: target.hex,
+      mixAmounts: mix.amounts,
+      mixVolume: totalVolume(mix),
+      isBlended,
+      historyLen: mix.history.length,
+      slabSnapshotCount: slab.getSnapshotCount(),
+      slabGpuSnapshotCount: slab.getGpuSnapshotCount(),
+      webgl: slab.getWebGLInfo(),
+    });
+  }
+
+  function handleCloseBreakdown() {
+    showBreakdown = false;
+    if (didReplayOptimalSinceMix) {
+      didReplayOptimalSinceMix = false;
+      rebuildSlabFromMix(mix, { blended: true });
+    }
   }
 
   function handleToggleHandedness(handedness: Handedness) {
@@ -815,8 +897,13 @@
     onWatchOptimal={handleWatchOptimal}
     onPlayNext={() => resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe))}
     onRemix={() => resetRound(target)}
-    onClose={() => (showBreakdown = false)}
-    onNotify={(msg) => showToast(msg, { durationMs: 1800 })}
+    onClose={handleCloseBreakdown}
+    onNotify={(msg) => {
+      if (/share|copied|saved|card/i.test(msg)) {
+        logStudioEvent('share_card', { msg });
+      }
+      showToast(msg, { durationMs: 1800 });
+    }}
   />
 {/if}
 
@@ -854,6 +941,8 @@
     onToggleVibration={handleToggleVibration}
     onReplayTour={handleReplayTour}
     onResetProgress={handleResetProgress}
+    getDiagnostics={getDiagnosticsReport}
+    onNotify={(msg) => showToast(msg, { durationMs: 2200 })}
     onClose={() => (showSettings = false)}
   />
 {/if}
