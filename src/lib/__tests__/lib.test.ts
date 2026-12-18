@@ -31,8 +31,11 @@ import {
   buildSpoilerFreeShareText,
   getShareCardPalette,
   getStudioStampMeta,
+  renderShareCardPng,
   SHARE_CARD_HEIGHT,
   SHARE_CARD_PLAYER_LABEL,
+  SHARE_CARD_SPLIT_Y,
+  SHARE_CARD_TAB_RADIUS,
   SHARE_CARD_TARGET_LABEL,
   SHARE_CARD_WIDTH,
 } from '../shareCard';
@@ -275,9 +278,11 @@ describe('Splotch Studio UI Libs', () => {
     expect(gray.profile.toLowerCase()).toContain('neutral');
   });
 
-  it('builds 1500x900 horizontal specimen recipe strips with formatDabCount and MINE/TARGET labels', () => {
+  it('builds 1500x900 Option C full-bleed share card geometry, recipe strips, and clip-free runtime invariant', async () => {
     expect(SHARE_CARD_WIDTH).toBe(1500);
     expect(SHARE_CARD_HEIGHT).toBe(900);
+    expect(SHARE_CARD_SPLIT_Y).toBe(444);
+    expect(SHARE_CARD_TAB_RADIUS).toBe(6);
     expect(SHARE_CARD_TARGET_LABEL).toBe('TARGET');
     expect(SHARE_CARD_PLAYER_LABEL).toBe('MINE');
 
@@ -290,26 +295,151 @@ describe('Splotch Studio UI Libs', () => {
     expect(items.map((i) => i.label)).toEqual(['3× Black', '2× Phthalo', '<0.1× Cad Red']);
     expect(items.map((i) => i.amount)).toEqual([3, 2, 0.04]);
     expect(items.every((i) => !i.label.startsWith('0×'))).toBe(true);
+
+    // Runtime Canvas2D audit: verify zero clip()/arcTo(), full-bleed 0..444 split, and no ATELIER SEAL text
+    const origDocument = globalThis.document;
+    const fillRects: Array<{ fillStyle: string; x: number; y: number; w: number; h: number }> = [];
+    const texts: string[] = [];
+    let clipCalls = 0;
+    let arcToCalls = 0;
+    let currentFill = '';
+
+    const mockCtx = {
+      get fillStyle() {
+        return currentFill;
+      },
+      set fillStyle(v: string) {
+        currentFill = v;
+      },
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      globalAlpha: 1,
+      save() {},
+      restore() {},
+      translate() {},
+      rotate() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {},
+      fill() {},
+      stroke() {},
+      drawImage() {},
+      clip() {
+        clipCalls++;
+      },
+      arcTo() {
+        arcToCalls++;
+      },
+      fillRect(x: number, y: number, w: number, h: number) {
+        fillRects.push({ fillStyle: currentFill, x, y, w, h });
+      },
+      measureText(t: string) {
+        return { width: t.length * 10 };
+      },
+      fillText(t: string) {
+        texts.push(t);
+      },
+      createRadialGradient() {
+        return { addColorStop() {} };
+      },
+    };
+
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          createElement: () => ({
+            width: 0,
+            height: 0,
+            getContext: () => mockCtx,
+            toDataURL: () => 'data:image/png;base64,AAAA',
+            toBlob: (cb: (b: Blob | null) => void) => cb(null),
+          }),
+        },
+      });
+
+      const target = getDailyTarget('2026-12-18');
+      const card = await renderShareCardPng({
+        target,
+        mixHex: '#5C3E28',
+        score: 96.8,
+        deltaE: 1.3,
+        tier: 'Excellent',
+        dabsUsed: 9,
+        closenessArc: [62, 85, 96.8],
+        shareUrl: 'https://splotch.weecee.dpdns.org',
+        mixAmounts: mix.amounts,
+        quip: 'Warm umber holds the shadow without muddying.',
+        theme: 'dark',
+      });
+
+      expect(card).not.toBeNull();
+      expect(clipCalls).toBe(0);
+      expect(arcToCalls).toBe(0);
+
+      // Verify full-bleed top paint split (0..750 & 750..1500, y: 0..444) + #2E2C29 ceramic chin (y: 444..900)
+      expect(fillRects[0]).toEqual({
+        fillStyle: target.hex.toUpperCase(),
+        x: 0,
+        y: 0,
+        w: 750,
+        h: 444,
+      });
+      expect(fillRects[1]).toEqual({
+        fillStyle: '#5C3E28',
+        x: 750,
+        y: 0,
+        w: 750,
+        h: 444,
+      });
+      expect(fillRects[2]).toEqual({
+        fillStyle: '#2E2C29',
+        x: 0,
+        y: 444,
+        w: 1500,
+        h: 456,
+      });
+
+      const joinedText = texts.join('');
+      expect(joinedText).not.toContain('ATELIER');
+      expect(joinedText).not.toContain('SEAL');
+      expect(joinedText).toContain('EXCELLENT');
+      expect(joinedText).toContain('96.8%');
+      expect(joinedText).toContain('splotch.weecee.dpdns.org');
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: origDocument,
+      });
+    }
   });
 
-  it('resolves theme-aware archival paper, architectural museum tabs, and circular atelier seal inks', () => {
+  it('resolves theme-aware archival paper (#F6F3EC / softer #2E2C29), corner tabs, and tier stamp inks', () => {
     const light = getShareCardPalette('light');
     expect(light.isDark).toBe(false);
     expect(light.paperHex).toBe('#F6F3EC');
     expect(light.inkPrimary).toBe('#1C1917');
     expect(light.tabFill).toBe('#F8F6F1');
-    expect(light.tabHexInk).toBe('#1C1917');
+    expect(light.tabLabelInk).toBe('#1C1917');
+    expect(light.tabHexInk).not.toBe(light.tabLabelInk);
 
     const dark = getShareCardPalette('dark');
     expect(dark.isDark).toBe(true);
-    expect(dark.paperHex).toBe('#22201E');
-    expect(dark.inkPrimary).toBe('#F2EFE9');
-    expect(dark.tabFill).toBe('#262422');
-    expect(dark.tabHexInk).toBe('#F2EFE9');
+    expect(dark.paperHex).toBe('#2E2C29');
+    expect(dark.inkPrimary).toBe('#F3EFE8');
+    expect(dark.tabFill).toBe('#363430');
+    expect(dark.tabLabelInk).toBe('#F3EFE8');
+    expect(dark.tabHexInk).not.toBe(dark.tabLabelInk);
 
     const dim = getShareCardPalette('dim');
     expect(dim.isDark).toBe(true);
-    expect(dim.paperHex).toBe('#22201E');
+    expect(dim.paperHex).toBe('#2E2C29');
+    expect(dim.tabFill).toBe('#363430');
 
     expect(getStudioStampMeta(99.7, 0.3, 'light')).toEqual({ label: 'PERFECT', ink: '#2D6A4F' });
     expect(getStudioStampMeta(98.1, 0.9, 'light')).toEqual({ label: 'MASTER EYE', ink: '#2D6A4F' });
