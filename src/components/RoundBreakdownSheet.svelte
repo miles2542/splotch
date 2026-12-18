@@ -909,9 +909,9 @@
       role="dialog"
       aria-modal="true"
       aria-label="Save Visual Share Card"
-      class="tactile-card relative z-10 flex max-h-[90dvh] w-full max-w-[360px] flex-col items-center rounded-[24px] p-4"
+      class="tactile-card relative z-10 flex max-h-[92dvh] w-full max-w-[388px] flex-col items-center rounded-[24px] p-3.5"
     >
-      <div class="mb-2 flex w-full items-center justify-between">
+      <div class="mb-2.5 flex w-full items-center justify-between px-0.5">
         <span class="font-display text-sm font-extrabold">Polaroid Share Card</span>
         <button
           type="button"
@@ -925,8 +925,8 @@
       <img
         src={renderedCard.dataUrl}
         alt="Splotch match card for {target.colorName}"
-        class="max-h-[62dvh] w-auto rounded-[16px] border object-contain"
-        style="border-color: var(--studio-hairline); user-select: auto; -webkit-user-select: auto; -webkit-touch-callout: default;"
+        class="max-h-[66dvh] w-full max-w-[356px] rounded-[14px] object-contain shadow-[0_14px_34px_rgba(24,20,16,0.22)]"
+        style="border: 1px solid rgba(28, 25, 23, 0.1); user-select: auto; -webkit-user-select: auto; -webkit-touch-callout: default;"
       />
       <p class="mt-2.5 text-center font-meta text-xs font-semibold opacity-75">
         Press &amp; hold image to save to Photos

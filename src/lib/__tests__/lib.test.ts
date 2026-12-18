@@ -29,6 +29,10 @@ import {
 import {
   buildRecipeStripItems,
   buildSpoilerFreeShareText,
+  clampAccentColorForPaper,
+  getContrastPillTheme,
+  getRelativeLuminance,
+  getStudioStampMeta,
   SHARE_CARD_HEIGHT,
   SHARE_CARD_WIDTH,
 } from '../shareCard';
@@ -282,7 +286,29 @@ describe('Splotch Studio UI Libs', () => {
 
     const items = buildRecipeStripItems(mix.amounts);
     expect(items.map((i) => i.label)).toEqual(['3× Black', '2× Phthalo', '<0.1× Cad Red']);
+    expect(items.map((i) => i.amount)).toEqual([3, 2, 0.04]);
     expect(items.every((i) => !i.label.startsWith('0×'))).toBe(true);
+  });
+
+  it('picks contrast-aware Polaroid glass pill themes, paper-safe accent bars, and studio tier stamps', () => {
+    const darkTheme = getContrastPillTheme('#5C3E28');
+    expect(darkTheme.mode).toBe('light-on-dark');
+    expect(darkTheme.text).toBe('#FAF8F4');
+
+    const pastelTheme = getContrastPillTheme('#F4E3B4');
+    expect(pastelTheme.mode).toBe('dark-on-light');
+    expect(pastelTheme.text).toBe('#1C1917');
+
+    // Deep tones pass through untouched; near-white tones clamp darker for visibility on #F7F4ED paper
+    expect(clampAccentColorForPaper('#5C3F2C')).toBe('#5C3F2C');
+    expect(getRelativeLuminance(clampAccentColorForPaper('#FAF8F2'))).toBeLessThan(0.5);
+
+    expect(getStudioStampMeta(99.7, 0.3).label).toBe('PERFECT');
+    expect(getStudioStampMeta(98.1, 0.9).label).toBe('MASTER EYE');
+    expect(getStudioStampMeta(96.8, 1.3).label).toBe('EXCELLENT');
+    expect(getStudioStampMeta(89.5, 2.8).label).toBe('GREAT EYE');
+    expect(getStudioStampMeta(76.0, 6.2).label).toBe('CLOSE MATCH');
+    expect(getStudioStampMeta(52.0, 14.0).label).toBe('WARMING UP');
   });
 
   it('persists volume and vibrationEnabled defaults and clamps invalid stored volume', () => {
