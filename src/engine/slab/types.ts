@@ -202,6 +202,7 @@ export interface KnifeStrokeParams {
   readonly pressure?: number;
   readonly knifeLoad?: number;
   readonly knifeLoadRgb?: ReadonlyRgbTuple;
+  readonly expandAllowance?: number;
 }
 
 export interface SlabRenderer {

@@ -16,6 +16,7 @@ import {
   AUTO_MIX_SWIRL_DURATION_MS,
   computeAutoMixHomogenizationStep,
   computeEffectiveBladeWidth,
+  computeExpandAllowance,
   computeHomogeneityFromRgba,
   computeKnifeLoadCapacity,
   computeKnifeOverlayGeometry,
@@ -1151,18 +1152,27 @@ describe('SlabEngine', () => {
     expect(nearEdgeNext.y).toBeLessThan(0.42);
   });
 
-  it('scales physical volume area budget sub-linearly with a touchable 0.25-dab floor and tighter heavy-body lighting', () => {
+  it('scales physical volume area budget naturally (0.25..10 dabs) and gates bare-ceramic expandAllowance smoothly', () => {
     const b025 = computeVolumeAreaBudget(0.25);
     const b100 = computeVolumeAreaBudget(1.0);
-    const b300 = computeVolumeAreaBudget(3.0);
+    const b200 = computeVolumeAreaBudget(2.0);
     const b1000 = computeVolumeAreaBudget(10.0);
 
-    expect(b025).toBeGreaterThanOrEqual(0.08);
-    expect(b025).toBeLessThan(0.12);
-    expect(b100).toBeGreaterThan(b025);
-    expect(b300).toBeGreaterThan(b100);
-    expect(b1000).toBeGreaterThan(b300);
-    expect(b1000).toBeLessThanOrEqual(0.52);
+    expect(b025).toBeGreaterThanOrEqual(0.022);
+    expect(b025).toBeLessThanOrEqual(0.028);
+    expect(b100).toBeGreaterThanOrEqual(0.07);
+    expect(b100).toBeLessThanOrEqual(0.08);
+    expect(b200).toBeGreaterThanOrEqual(0.12);
+    expect(b200).toBeLessThanOrEqual(0.14);
+    expect(b1000).toBeGreaterThanOrEqual(0.34);
+    expect(b1000).toBeLessThanOrEqual(0.38);
+
+    // Smoothstep expandAllowance: 1.0 below 85% budget, ~0.5 at 100%, 0.0 at >= 115%
+    expect(computeExpandAllowance(b025 * 0.5, 0.25)).toBe(1);
+    expect(computeExpandAllowance(b025 * 0.85, 0.25)).toBe(1);
+    expect(computeExpandAllowance(b025 * 1.0, 0.25)).toBeCloseTo(0.5, 4);
+    expect(computeExpandAllowance(b025 * 1.15, 0.25)).toBe(0);
+    expect(computeExpandAllowance(b025 * 1.5, 0.25)).toBe(0);
 
     // Gentle slope stays un-washed (no broad milky velvet sheen), while flat interior stays exact
     const flat = evaluateNeutralStudioLighting([140, 95, 110], 0, 0, 1, 0);
@@ -1287,7 +1297,8 @@ describe('SlabEngine', () => {
     for (const src of compiledSources) {
       expect(src).not.toMatch(/uCentroid|SURFACE_TENSION/i);
     }
-    expect(compiledSources.some((src) => src.includes('uKnifeLoad'))).toBe(true);
+    expect(compiledSources.some((src) => src.includes('uExpandAllowance'))).toBe(true);
+    expect(compiledSources.every((src) => !src.includes('scoopW'))).toBe(true);
     renderer.destroy();
   });
 });

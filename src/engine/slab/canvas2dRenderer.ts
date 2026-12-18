@@ -197,12 +197,12 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     const nx = -dy / dist;
     const ny = dx / dist;
 
-    const load = Math.max(0, Math.min(1, params.knifeLoad ?? 1));
+    const expandAllowance = Math.max(0, Math.min(1, params.expandAllowance ?? 1));
     const paintRgb = params.targetRgb ?? params.knifeLoadRgb;
 
     target.save();
-    // Gate bare-ceramic deposit strictly on finite knifeLoad (0 => source-atop only)
-    target.globalCompositeOperation = load > 0.005 ? 'source-over' : 'source-atop';
+    // Gate bare-ceramic expansion strictly on volume-budget allowance (0 => source-atop only)
+    target.globalCompositeOperation = expandAllowance > 0.02 ? 'source-over' : 'source-atop';
 
     if (paintRgb) {
       const pullAlpha = Math.max(
@@ -212,15 +212,18 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       target.beginPath();
       target.moveTo(x0, y0);
       target.lineTo(x1, y1);
-      target.strokeStyle = rgbCss(paintRgb, load > 0.005 ? pullAlpha * Math.min(1, load * 2.2) : pullAlpha);
+      target.strokeStyle = rgbCss(
+        paintRgb,
+        expandAllowance > 0.02 ? pullAlpha * Math.min(1, 0.35 + expandAllowance * 0.65) : pullAlpha,
+      );
       target.lineWidth = bladePx;
-      target.lineCap = 'butt';
+      target.lineCap = 'round';
       target.stroke();
     }
 
-    // Twin raised lateral impasto side ridges along the outer edges of the flat blade face
+    // Soft twin raised lateral impasto ridges along the rounded trowel blade edges
     target.globalCompositeOperation = 'source-atop';
-    const edgeOffset = bladePx * 0.45;
+    const edgeOffset = bladePx * 0.42;
     for (const side of [-1, 1]) {
       const ox = nx * edgeOffset * side;
       const oy = ny * edgeOffset * side;
@@ -228,9 +231,9 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       target.beginPath();
       target.moveTo(x0 + ox, y0 + oy);
       target.lineTo(x1 + ox, y1 + oy);
-      target.strokeStyle = side < 0 ? 'rgba(255, 255, 255, 0.26)' : 'rgba(0, 0, 0, 0.14)';
-      target.lineWidth = Math.max(1.5, 2.4 * this.dpr);
-      target.lineCap = 'butt';
+      target.strokeStyle = side < 0 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.12)';
+      target.lineWidth = Math.max(1.5, 2.2 * this.dpr);
+      target.lineCap = 'round';
       target.stroke();
     }
 

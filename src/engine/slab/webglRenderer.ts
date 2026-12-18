@@ -147,8 +147,7 @@ uniform float uMixProgress;
 uniform float uAspect;
 uniform float uPressure;
 uniform vec2 uTexelSize;
-uniform float uKnifeLoad;
-uniform vec3 uKnifeLoadColor;
+uniform float uExpandAllowance;
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outHeight;
@@ -171,24 +170,24 @@ void main() {
   float clampedAlong = clamp(along, 0.0, segLen);
   float across = dot(relAspect, perpAspect);
 
+  // Plump rounded trowel-oval blade footprint (~1.55:1 aspect) for buttered heavy-body strokes
   float halfW = max(0.014, uBladeWidth * 0.5);
-  float halfL = max(0.006, halfW / 2.3);
+  float halfL = max(0.009, halfW / 1.55);
   float acrossNorm = across / halfW;
   float absAcross = abs(acrossNorm);
-  float taper = 1.0 - 0.20 * clamp(absAcross * absAcross, 0.0, 1.0);
-  float alongNorm = abs(along - clampedAlong) / max(0.004, halfL * taper);
+  float alongNorm = abs(along - clampedAlong) / halfL;
+  float ovalDist = length(vec2(acrossNorm, alongNorm));
 
-  if (absAcross > 1.32 || alongNorm > 1.38) { outColor = currColor; outHeight = currHeight; return; }
+  if (ovalDist > 1.38) { outColor = currColor; outHeight = currHeight; return; }
 
-  float bladeDist = length(vec2(max(0.0, absAcross - 0.86), max(0.0, alongNorm - 0.72)));
-  float bladeMask = 1.0 - smoothstep(0.02, 0.26, bladeDist);
-  float endFade = 1.0 - smoothstep(0.55, 1.25, alongNorm);
+  float bladeMask = 1.0 - smoothstep(0.24, 1.08, ovalDist);
+  float endFade = 1.0 - smoothstep(0.50, 1.18, alongNorm);
 
   float perpClamped = clamp(acrossNorm, -1.0, 1.0);
-  float shearProfile = 1.0 - 0.22 * (perpClamped * perpClamped);
-  float speedFactor = clamp(uSpeed * 1.4, 0.38, 1.6);
-  float advectDist = min(segLen * 0.90, halfW * 1.10) * bladeMask * speedFactor * shearProfile;
-  float curl = sin(perpClamped * 3.14159265) * 0.10 * bladeMask;
+  float shearProfile = 1.0 - 0.30 * (perpClamped * perpClamped);
+  float speedFactor = clamp(uSpeed * 1.45, 0.35, 1.65);
+  float advectDist = min(segLen * 0.84, halfW * 1.05) * bladeMask * speedFactor * shearProfile;
+  float curl = sin(perpClamped * 3.14159265) * 0.18 * bladeMask;
   float safeAspect = max(0.001, uAspect);
   vec2 offsetAspect = -dirAspect * advectDist + perpAspect * (advectDist * curl);
   vec2 sampleUv = clamp(vUv + vec2(offsetAspect.x / safeAspect, offsetAspect.y), 0.001, 0.999);
@@ -196,7 +195,8 @@ void main() {
   vec4 advColor = texture(uColorTex, sampleUv);
   vec4 advHeight = texture(uHeightTex, sampleUv);
 
-  vec2 perpUv = vec2(perpAspect.x / safeAspect, perpAspect.y) * max(uTexelSize.x, uTexelSize.y) * 1.2;
+  // Gentle 2-tap transverse ribbon diffusion keeps marbled streaks creamy instead of aliased
+  vec2 perpUv = vec2(perpAspect.x / safeAspect, perpAspect.y) * max(uTexelSize.x, uTexelSize.y) * 1.25;
   vec4 advSideA = texture(uColorTex, clamp(sampleUv + perpUv, 0.001, 0.999));
   vec4 advSideB = texture(uColorTex, clamp(sampleUv - perpUv, 0.001, 0.999));
   float sideW = (step(0.02, advSideA.a) + step(0.02, advSideB.a)) * 0.14;
@@ -207,27 +207,24 @@ void main() {
     smoothAdvRgb = mix(advColor.rgb, sideAvg, sideW * bladeMask);
   }
 
-  float moveFactor = clamp(segLen / max(0.006, halfL * 0.95), 0.25, 1.0);
-  float loadClamped = clamp(uKnifeLoad, 0.0, 1.0);
-  float loadGate = smoothstep(0.01, 0.18, loadClamped);
+  float moveFactor = clamp(segLen / max(0.008, halfW * 0.42), 0.18, 1.0);
+  float expandGate = clamp(uExpandAllowance, 0.0, 1.0);
   float nextAlpha = currColor.a;
   vec3 smearedRgb = currColor.rgb;
 
-  if (currColor.a >= 0.42) {
-    if (advColor.a < 0.42 && bladeMask > 0.52) {
-      float scoopW = bladeMask * clamp(0.58 * uPressure, 0.38, 0.78) * moveFactor;
-      float liftedA = mix(currColor.a, advColor.a, scoopW);
-      nextAlpha = smoothstep(0.42, 0.48, liftedA);
-    } else {
-      nextAlpha = 1.0;
-      float carryColor = bladeMask * clamp(0.76 * uPressure, 0.45, 0.90);
-      smearedRgb = mix(currColor.rgb, smoothAdvRgb, carryColor);
-    }
-  } else if (loadClamped > 0.005 && advColor.a >= 0.42 && bladeMask > 0.32 && along >= -halfL * 0.2) {
-    float depositW = bladeMask * clamp(0.62 * uPressure, 0.40, 0.82) * moveFactor * loadGate;
-    float carriedA = advColor.a * depositW;
-    nextAlpha = smoothstep(0.34, 0.40, carriedA);
-    smearedRgb = mix(smoothAdvRgb, uKnifeLoadColor, 0.18 * loadGate);
+  if (currColor.a > 0.5) {
+    // Inside existing paint: never erase or punch holes; always swirl and advect at 100% strength
+    nextAlpha = max(currColor.a, 1.0);
+    float advPresent = smoothstep(0.12, 0.45, advColor.a);
+    float carryColor = bladeMask * clamp(0.76 * uPressure, 0.45, 0.90) * advPresent;
+    smearedRgb = mix(currColor.rgb, smoothAdvRgb, carryColor);
+  } else if (expandGate > 0.005 && advColor.a > 0.45) {
+    // On bare ceramic: gate outward expansion strictly on volume-budget allowance
+    float expandW = bladeMask * clamp(0.58 * uPressure, 0.34, 0.78) * moveFactor * expandGate;
+    float carriedAlpha = mix(currColor.a, advColor.a, expandW);
+    float snappedAlpha = smoothstep(0.24, 0.44, carriedAlpha);
+    nextAlpha = max(currColor.a, mix(currColor.a, snappedAlpha, bladeMask));
+    smearedRgb = currColor.a < 0.12 ? smoothAdvRgb : mix(currColor.rgb, smoothAdvRgb, expandW);
   } else {
     outColor = currColor;
     outHeight = currHeight;
@@ -257,25 +254,28 @@ void main() {
   float cU = texture(uHeightTex, clamp(vUv + vec2(0.0,  hStep.y), 0.001, 0.999)).r;
   float localRelaxH = (currHeight.r * 2.5 + cL + cR + cD + cU) / 6.5;
 
-  float advHWeight = bladeMask * clamp(0.56 * uPressure, 0.34, 0.76) * moveFactor;
-  float carvedH = mix(mix(currHeight.r, localRelaxH, bladeMask * 0.30), relaxedAdvH, advHWeight * 0.82);
-  float paintPresence = smoothstep(0.32, 0.56, nextAlpha);
+  float advHWeight = bladeMask * clamp(0.54 * uPressure, 0.32, 0.74) * moveFactor;
+  float advHasPaint = smoothstep(0.25, 0.55, advColor.a);
+  float baseH = mix(currHeight.r, localRelaxH, bladeMask * 0.30);
+  float carvedH = mix(baseH, relaxedAdvH, advHWeight * 0.80 * advHasPaint);
+  float paintPresence = smoothstep(0.28, 0.56, nextAlpha);
 
-  float centerMask = (1.0 - smoothstep(0.64, 0.76, absAcross)) * bladeMask * endFade;
-  float flatSatinH = clamp(mix(carvedH, 0.58, 0.40), 0.28, 0.94);
-  float ridgeDelta = (absAcross - 0.90) / 0.14;
-  float sideRidge = exp(-(ridgeDelta * ridgeDelta)) * endFade * smoothstep(0.50, 0.76, absAcross);
-  float ridgeHeadroom = clamp(1.30 - carvedH, 0.0, 1.0);
+  // Creamy buttered impasto center + soft twin raised edge ridges (zero jagged comb scratches)
+  float centerMask = (1.0 - smoothstep(0.58, 0.78, absAcross)) * bladeMask * endFade;
+  float creamyCenterH = clamp(mix(carvedH, 0.62, 0.34), 0.32, 0.98);
+  float ridgeDelta = (absAcross - 0.84) / 0.22;
+  float sideRidge = exp(-(ridgeDelta * ridgeDelta)) * endFade * smoothstep(0.45, 0.74, absAcross);
+  float ridgeHeadroom = clamp(1.26 - carvedH, 0.0, 1.0);
 
-  float nextH = mix(carvedH, flatSatinH, centerMask * 0.52 * paintPresence);
-  nextH += sideRidge * 0.19 * ridgeHeadroom * paintPresence;
-  nextH *= paintPresence;
+  float nextH = mix(carvedH, creamyCenterH, centerMask * 0.44 * paintPresence);
+  nextH += sideRidge * 0.16 * ridgeHeadroom * paintPresence;
+  nextH = max(nextH, 0.28 * paintPresence) * paintPresence;
 
-  float steelGroove = sin(acrossNorm * 18.0 + fbm2(vec2(acrossNorm * 4.5, along * 1.4)) * 1.1) * 0.26;
-  float fineGrain = (fbm2(vec2(acrossNorm * 14.0, along * 1.6)) - 0.5) * 0.16;
-  float targetMicro = clamp(0.5 + (steelGroove + fineGrain) * (0.58 + 0.42 * clamp(uSpeed, 0.2, 1.4)), 0.08, 0.92);
-  float advMicro = mix(currHeight.g, advHeight.g, advHWeight * 0.7);
-  float nextMicro = mix(0.5, mix(advMicro, targetMicro, bladeMask * 0.62), paintPresence);
+  float softSweep = sin(acrossNorm * 6.5 + fbm2(vec2(acrossNorm * 2.2, along * 1.1)) * 1.4) * 0.12;
+  float fineGrain = (fbm2(vec2(acrossNorm * 6.0, along * 1.4)) - 0.5) * 0.08;
+  float targetMicro = clamp(0.5 + (softSweep + fineGrain) * (0.50 + 0.35 * clamp(uSpeed, 0.2, 1.3)), 0.24, 0.76);
+  float advMicro = mix(currHeight.g, advHeight.g, advHWeight * 0.65 * advHasPaint);
+  float nextMicro = mix(0.5, mix(advMicro, targetMicro, bladeMask * 0.48), paintPresence);
   float nextStir = clamp(max(currHeight.b, advHeight.b * 0.92) + bladeMask * 0.16 * paintPresence, 0.0, 1.0) * paintPresence;
   float nextWet = max(currHeight.a * paintPresence, bladeMask * paintPresence);
 
@@ -634,8 +634,7 @@ interface StrokeUniforms {
   aspect: WebGLUniformLocation | null;
   pressure: WebGLUniformLocation | null;
   texelSize: WebGLUniformLocation | null;
-  knifeLoad: WebGLUniformLocation | null;
-  knifeLoadColor: WebGLUniformLocation | null;
+  expandAllowance: WebGLUniformLocation | null;
 }
 
 interface TossUniforms {
@@ -928,8 +927,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
       aspect: gl.getUniformLocation(this.strokeProg, 'uAspect'),
       pressure: gl.getUniformLocation(this.strokeProg, 'uPressure'),
       texelSize: gl.getUniformLocation(this.strokeProg, 'uTexelSize'),
-      knifeLoad: gl.getUniformLocation(this.strokeProg, 'uKnifeLoad'),
-      knifeLoadColor: gl.getUniformLocation(this.strokeProg, 'uKnifeLoadColor'),
+      expandAllowance: gl.getUniformLocation(this.strokeProg, 'uExpandAllowance'),
     };
 
     this.tossLoc = {
@@ -1296,13 +1294,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
       gl.uniform1f(loc.aspect, aspect);
       gl.uniform1f(loc.pressure, pressure);
       gl.uniform2f(loc.texelSize, texelX, texelY);
-      gl.uniform1f(loc.knifeLoad, Math.max(0, Math.min(1, params.knifeLoad ?? 1)));
-      const loadRgb = params.knifeLoadRgb ?? params.targetRgb;
-      if (loadRgb) {
-        gl.uniform3f(loc.knifeLoadColor, loadRgb[0] / 255, loadRgb[1] / 255, loadRgb[2] / 255);
-      } else {
-        gl.uniform3f(loc.knifeLoadColor, 0, 0, 0);
-      }
+      gl.uniform1f(loc.expandAllowance, Math.max(0, Math.min(1, params.expandAllowance ?? 1)));
     });
   }
 

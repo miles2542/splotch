@@ -5,6 +5,7 @@ import {
   clamp,
   clampRgb,
   computeEffectiveBladeWidth,
+  computeExpandAllowance,
   computeKnifeLoadCapacity,
   computeTossCutFromDabs,
   DEFAULT_HANDLE_TO_BLADE_OFFSET,
@@ -53,7 +54,7 @@ export const SWIRL_CHOREOGRAPHY_STYLES: readonly SwirlChoreographyStyle[] = [
 const DEFAULT_SURFACE_HEX = '#EFECE6';
 const TOSS_ANIM_MS = 240;
 const FINISH_ANIM_MS = 220;
-const HOMOGENEITY_THROTTLE_MS = 250;
+const HOMOGENEITY_THROTTLE_MS = 100;
 const MAX_PENDING_STROKES_PER_FRAME = 4;
 
 // True color-homogeneity blend thresholds
@@ -657,6 +658,7 @@ export class SlabEngine {
         pressure: safePressure,
         knifeLoad: clamp(this.knifeLoad.amount, 0, 1),
         knifeLoadRgb: [this.knifeLoad.r, this.knifeLoad.g, this.knifeLoad.b],
+        expandAllowance: this.getCurrentExpandAllowance(),
       };
 
       if (typeof requestAnimationFrame === 'function') {
@@ -1514,6 +1516,20 @@ export class SlabEngine {
     return { x: clamp(sumX / wSum, 0, 1), y: clamp(sumY / wSum, 0, 1) };
   }
 
+  private estimateDabCoverage(): number {
+    let area = 0;
+    for (const dab of this.dabs) {
+      area += Math.PI * dab.radius * dab.radius;
+    }
+    return clamp(area * 0.82, 0, 1);
+  }
+
+  private getCurrentExpandAllowance(): number {
+    if (this.totalVolume <= VOLUME_EPSILON) return 0;
+    const coverage = this.lastPaintMass?.coverage ?? this.estimateDabCoverage();
+    return computeExpandAllowance(coverage, this.totalVolume);
+  }
+
   private runSlabStatsSample(now: number): void {
     if (!this.renderer) return;
     this.lastHomogeneityCheckMs = now;
@@ -1786,6 +1802,7 @@ export class SlabEngine {
           if (done) {
             this.activeAnim = null;
             this.lastPaintMass = null;
+            this.runSlabStatsSample(now);
           } else {
             keepRunning = true;
           }

@@ -159,7 +159,7 @@
     const flip = handedness === 'left' ? -1 : 1;
     const handleX = Math.max(0.04, Math.min(0.96, activeSwirlPose.bladeX - offset.dx * flip));
     const handleY = Math.max(0.04, Math.min(0.96, activeSwirlPose.bladeY - offset.dy));
-    const tiltDeg = Math.max(-22, Math.min(22, (Math.cos(activeSwirlPose.angle) * 16 + Math.sin(activeSwirlPose.angle) * 8 * flip)));
+    const tiltDeg = Math.max(-12, Math.min(12, (Math.cos(activeSwirlPose.angle) * 9 + Math.sin(activeSwirlPose.angle) * 4.5 * flip)));
     const entryFade = Math.min(1, activeSwirlPose.progress / 0.08);
     const exitFade = activeSwirlPose.progress > 0.9 ? Math.max(0.75, 1 - ((activeSwirlPose.progress - 0.9) / 0.1) * 0.25) : 1;
     const opacity = 0.84 + 0.16 * Math.min(entryFade, exitFade);
@@ -327,13 +327,15 @@
       slab.strokeKnife(lastBladeX, lastBladeY, pose.bladeX, pose.bladeY, speed, angle);
       onBlendedChange(slab.isBlended());
 
-      // Subtle spring-damped wrist turn up to +-22 deg toward active drag direction
-      const handSign = handedness === 'left' ? -1 : 1;
-      const dirX = dx / dist;
-      const dirY = dy / dist;
-      const speedScale = Math.min(1, dist * 42);
-      const rawTilt = Math.max(-22, Math.min(22, (dirX * 18 + dirY * 10 * handSign) * speedScale));
-      knifeTiltDeg = knifeTiltDeg * 0.68 + rawTilt * 0.32;
+      // Silky low-pass wrist tilt capped at +-12 deg with movement deadzone to prevent zigzag jitter
+      if (dist > 0.008 && speedPxPerMs > 0.08) {
+        const handSign = handedness === 'left' ? -1 : 1;
+        const dirX = dx / dist;
+        const dirY = dy / dist;
+        const speedScale = Math.min(1, (dist - 0.008) * 28);
+        const rawTilt = Math.max(-12, Math.min(12, (dirX * 10 + dirY * 5.5 * handSign) * speedScale));
+        knifeTiltDeg = knifeTiltDeg * 0.86 + rawTilt * 0.14;
+      }
 
       audioBridge.onKnifeMove(speedPxPerMs, !isEmpty);
       clearScrapeIdleTimer();

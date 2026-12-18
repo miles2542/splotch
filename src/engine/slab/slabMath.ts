@@ -236,12 +236,28 @@ export function computeHomogeneityFromRgba(
 }
 
 /**
- * Computes the physical slab coverage budget (fraction of slab area in [0.08, 0.52])
- * proportional to paint volume, with a comfortable touchable floor around 0.25 dabs.
+ * Computes the physical slab coverage budget (fraction of slab area) proportional to
+ * paint volume: ~2.7% at 0.25 dabs, ~7.4% at 1.0 dab, ~12.2% at 2.0 dabs, ~36.8% at 10 dabs.
  */
 export function computeVolumeAreaBudget(volume: number): number {
   const effVol = Math.max(0.25, Number.isFinite(volume) ? volume : 0.25);
-  return clamp(0.055 + 0.075 * Math.sqrt(effVol) + 0.016 * effVol, 0.08, 0.52);
+  return clamp((0.075 * Math.pow(effVol, 0.74)) / (1 + 0.012 * effVol), 0.022, 0.38);
+}
+
+/**
+ * Smoothly gates outward paint expansion onto bare ceramic as painted coverage approaches
+ * the volume area budget: 1.0 below 85% of budget, smooth hermite rolloff to 0.0 at 115%.
+ * Interior mixing inside existing paint always runs at 100% regardless of this gate.
+ */
+export function computeExpandAllowance(currentCoverage: number, totalVolume: number): number {
+  const budget = computeVolumeAreaBudget(totalVolume);
+  if (!Number.isFinite(currentCoverage) || currentCoverage <= 0 || budget <= 1e-6) {
+    return 1;
+  }
+  const ratio = currentCoverage / budget;
+  const t = clamp((ratio - 0.85) / (1.15 - 0.85), 0, 1);
+  const smooth = t * t * (3 - 2 * t);
+  return clamp(1 - smooth, 0, 1);
 }
 
 /**
