@@ -1,12 +1,12 @@
 {
-  "name": "Splotch",
+  "name": "Splotch — Daily Paint Mixing",
   "short_name": "Splotch",
-  "description": "Tactile real-pigment paint-mixing color game",
+  "description": "Can you match today's exact paint? Mix real pigments in daily and endless modes.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "theme_color": "#F4F2EE",
-  "background_color": "#F4F2EE",
+  "theme_color": "#F6F3EC",
+  "background_color": "#F6F3EC",
   "icons": [
     {
       "src": "/icon-192.png",
