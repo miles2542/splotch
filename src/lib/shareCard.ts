@@ -37,8 +37,12 @@ export interface RenderedShareCard {
 
 export const SHARE_CARD_WIDTH = 1500;
 export const SHARE_CARD_HEIGHT = 900;
+export const SHARE_CARD_SCALE = 2;
+export const SHARE_CARD_EXPORT_WIDTH = SHARE_CARD_WIDTH * SHARE_CARD_SCALE;
+export const SHARE_CARD_EXPORT_HEIGHT = SHARE_CARD_HEIGHT * SHARE_CARD_SCALE;
 export const SHARE_CARD_SPLIT_Y = 444;
 export const SHARE_CARD_TAB_RADIUS = 6;
+export const SHARE_CARD_LOGO_HEIGHT = 54;
 export const SHARE_CARD_TARGET_LABEL = 'TARGET';
 export const SHARE_CARD_PLAYER_LABEL = 'MINE';
 
@@ -84,6 +88,7 @@ export interface ShareCardPalette {
   readonly hairline: string;
   readonly swatchBorder: string;
   readonly tabFill: string;
+  readonly tabHexFill: string;
   readonly tabLabelInk: string;
   readonly tabHexInk: string;
   readonly tabBorder: string;
@@ -96,6 +101,7 @@ export interface ShareCardPalette {
 export interface StudioStampMeta {
   readonly label: string;
   readonly ink: string;
+  readonly textInk: string;
 }
 
 export function getShareCardPalette(theme: ShareCardTheme = 'light'): ShareCardPalette {
@@ -109,10 +115,11 @@ export function getShareCardPalette(theme: ShareCardTheme = 'light'): ShareCardP
       hairline: 'rgba(243, 239, 232, 0.14)',
       swatchBorder: 'rgba(243, 239, 232, 0.16)',
       tabFill: '#363430',
+      tabHexFill: 'rgba(46, 44, 41, 0.74)',
       tabLabelInk: '#F3EFE8',
-      tabHexInk: 'rgba(243, 239, 232, 0.72)',
+      tabHexInk: 'rgba(243, 239, 232, 0.62)',
       tabBorder: 'rgba(243, 239, 232, 0.20)',
-      tabHexBorder: 'rgba(243, 239, 232, 0.14)',
+      tabHexBorder: 'rgba(243, 239, 232, 0.16)',
       dnaBorder: 'rgba(243, 239, 232, 0.22)',
       dotShadow: 'rgba(0, 0, 0, 0.34)',
       dotRim: 'rgba(243, 239, 232, 0.26)',
@@ -127,10 +134,11 @@ export function getShareCardPalette(theme: ShareCardTheme = 'light'): ShareCardP
     hairline: 'rgba(28, 25, 23, 0.13)',
     swatchBorder: 'rgba(28, 25, 23, 0.14)',
     tabFill: '#F8F6F1',
+    tabHexFill: 'rgba(246, 243, 236, 0.72)',
     tabLabelInk: '#1C1917',
-    tabHexInk: 'rgba(28, 25, 23, 0.64)',
+    tabHexInk: 'rgba(28, 25, 23, 0.56)',
     tabBorder: 'rgba(28, 25, 23, 0.18)',
-    tabHexBorder: 'rgba(28, 25, 23, 0.14)',
+    tabHexBorder: 'rgba(28, 25, 23, 0.16)',
     dnaBorder: 'rgba(28, 25, 23, 0.18)',
     dotShadow: 'rgba(28, 25, 23, 0.16)',
     dotRim: 'rgba(28, 25, 23, 0.24)',
@@ -143,22 +151,23 @@ export function getStudioStampMeta(
   theme: ShareCardTheme = 'light',
 ): StudioStampMeta {
   const isDark = theme === 'dark' || theme === 'dim';
+  const textInk = isDark ? '#1C1917' : '#F6F3EC';
   if (score >= 99.5 || deltaE <= 0.5) {
-    return { label: 'PERFECT', ink: isDark ? '#5EC295' : '#2D6A4F' };
+    return { label: 'PERFECT', ink: isDark ? '#5EC295' : '#2D6A4F', textInk };
   }
   if (score >= 97.5 || deltaE <= 1.0) {
-    return { label: 'MASTER EYE', ink: isDark ? '#5EC295' : '#2D6A4F' };
+    return { label: 'MASTER EYE', ink: isDark ? '#5EC295' : '#2D6A4F', textInk };
   }
   if (score >= 94.0 || deltaE <= 2.0) {
-    return { label: 'EXCELLENT', ink: isDark ? '#EB6B54' : '#B83B28' };
+    return { label: 'EXCELLENT', ink: isDark ? '#EB6B54' : '#B83B28', textInk };
   }
   if (score >= 86.0 || deltaE <= 3.5) {
-    return { label: 'GREAT EYE', ink: isDark ? '#EB6B54' : '#B83B28' };
+    return { label: 'GREAT EYE', ink: isDark ? '#EB6B54' : '#B83B28', textInk };
   }
   if (score >= 70.0) {
-    return { label: 'CLOSE', ink: isDark ? '#E0A458' : '#9A6324' };
+    return { label: 'CLOSE', ink: isDark ? '#E0A458' : '#9A6324', textInk };
   }
-  return { label: 'WARM UP', ink: isDark ? '#B5AEA6' : '#57534E' };
+  return { label: 'WARM UP', ink: isDark ? '#B5AEA6' : '#57534E', textInk };
 }
 
 export function buildRecipeStripItems(
@@ -336,8 +345,9 @@ function drawArchivalPaperGrain(
 
   ctx.save();
   for (let i = 0; i < 1200; i++) {
-    const px = x + nextRand() * w;
-    const py = y + nextRand() * h;
+    const size = 0.75 + nextRand() * 1.0;
+    const px = x + nextRand() * Math.max(0, w - size);
+    const py = y + 1 + nextRand() * Math.max(0, h - size - 2);
     const warmTone = nextRand() > 0.45;
     const alpha = isDark
       ? warmTone
@@ -346,7 +356,6 @@ function drawArchivalPaperGrain(
       : warmTone
         ? 0.012 + nextRand() * 0.015
         : 0.014 + nextRand() * 0.016;
-    const size = 1 + nextRand() * 1.5;
     if (isDark) {
       ctx.fillStyle = warmTone
         ? `rgba(243, 239, 232, ${alpha.toFixed(3)})`
@@ -490,10 +499,10 @@ function drawPaintCornerTab(
   const isLabel = variant === 'label';
   const font = isLabel
     ? '800 13.5px "Plus Jakarta Sans", system-ui, sans-serif'
-    : '600 13.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-  const letterSpacing = isLabel ? 1.5 : 0.4;
-  const padX = isLabel ? 15 : 12;
-  const tabH = isLabel ? 36 : 30;
+    : '500 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  const letterSpacing = isLabel ? 1.5 : 0.3;
+  const padX = isLabel ? 15 : 10;
+  const tabH = isLabel ? 36 : 26;
   const radius = SHARE_CARD_TAB_RADIUS;
 
   ctx.font = font;
@@ -501,12 +510,10 @@ function drawPaintCornerTab(
   const tabW = Math.ceil(padX * 2 + textW);
   const bx = align === 'left' ? anchorX : anchorX - tabW;
 
-  ctx.globalAlpha = isLabel ? 1 : 0.92;
-  ctx.fillStyle = palette.tabFill;
+  ctx.fillStyle = isLabel ? palette.tabFill : palette.tabHexFill;
   drawRoundedRect(ctx, bx, y, tabW, tabH, radius);
   ctx.fill();
 
-  ctx.globalAlpha = 1;
   ctx.lineWidth = 1;
   ctx.strokeStyle = isLabel ? palette.tabBorder : palette.tabHexBorder;
   ctx.stroke();
@@ -517,9 +524,9 @@ function drawPaintCornerTab(
 }
 
 /**
- * Draws a simple, tactile rotated woodblock/rubber tier stamp (e.g. EXCELLENT)
- * with double-line frame and subtle letterpress paper-grain breakups.
- * Uses direct rounded-rect paths (zero clip/arcTo) for Firefox Android safety.
+ * Draws Option C's solid-filled letterpress woodblock chop (e.g. EXCELLENT)
+ * with subtle -2.5deg rotation, 3px corners, crisp inverted paper/charcoal text,
+ * and subtle paper-grain flecks. Uses direct rounded-rect paths (zero clip/arcTo).
  */
 function drawWoodblockTierStamp(
   ctx: CanvasRenderingContext2D,
@@ -530,58 +537,43 @@ function drawWoodblockTierStamp(
   seed: number,
 ): void {
   ctx.save();
-  const font = '900 17px "Plus Jakarta Sans", Nunito, system-ui, sans-serif';
+  const font = '800 16px "Plus Jakarta Sans", Nunito, system-ui, sans-serif';
   const letterSpacing = 2.4;
   ctx.font = font;
   const textW = measureTrackedWidth(ctx, stamp.label, letterSpacing);
-  const padX = 18;
+  const padX = 16;
   const stampW = Math.ceil(textW + padX * 2);
-  const stampH = 40;
-  const cx = rightEdgeX - stampW / 2 - 4;
+  const stampH = 36;
+  const cx = rightEdgeX - stampW / 2 - 2;
 
   ctx.translate(cx, centerY);
-  ctx.rotate((-4.5 * Math.PI) / 180);
+  ctx.rotate((-2.5 * Math.PI) / 180);
 
   const halfW = stampW / 2;
   const halfH = stampH / 2;
 
-  // Subtle letterpress ink wash
+  // Solid-filled letterpress woodblock chop (zero double-border outline)
   ctx.fillStyle = stamp.ink;
-  ctx.globalAlpha = palette.isDark ? 0.1 : 0.055;
-  drawRoundedRect(ctx, -halfW, -halfH, stampW, stampH, 5);
+  drawRoundedRectRadii(ctx, -halfW, -halfH, stampW, stampH, [3, 3, 3, 3]);
   ctx.fill();
 
-  // Outer carved rubber border
-  ctx.globalAlpha = 0.92;
-  ctx.lineWidth = 2.4;
-  ctx.strokeStyle = stamp.ink;
-  drawRoundedRect(ctx, -halfW, -halfH, stampW, stampH, 5);
-  ctx.stroke();
-
-  // Inner fine register rule
-  ctx.globalAlpha = 0.52;
-  ctx.lineWidth = 1;
-  drawRoundedRect(ctx, -halfW + 4, -halfH + 4, stampW - 8, stampH - 8, 3);
-  ctx.stroke();
-
-  // Bold tracked tier word
-  ctx.globalAlpha = 0.96;
-  ctx.fillStyle = stamp.ink;
+  // Crisp high-contrast tracked tier word
+  ctx.fillStyle = stamp.textInk;
   ctx.font = font;
   drawTrackedText(ctx, stamp.label, 0, 0.5, letterSpacing, 'center', 'middle');
 
-  // Deterministic organic letterpress ink-stipple breakups (paper flecks)
+  // Subtle deterministic paper-grain flecks across the solid woodblock chop
   let s = seed >>> 0 || 4242;
   const nextRand = () => {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
     return s / 0xffffffff;
   };
   ctx.fillStyle = palette.paperHex;
-  for (let i = 0; i < 42; i++) {
-    const sx = (nextRand() - 0.5) * (stampW + 2);
-    const sy = (nextRand() - 0.5) * (stampH + 2);
-    const sz = 1 + nextRand() * 1.6;
-    ctx.globalAlpha = 0.24 + nextRand() * 0.32;
+  for (let i = 0; i < 24; i++) {
+    const sx = (nextRand() - 0.5) * (stampW - 4);
+    const sy = (nextRand() - 0.5) * (stampH - 4);
+    const sz = 0.8 + nextRand() * 1.1;
+    ctx.globalAlpha = 0.12 + nextRand() * 0.14;
     ctx.fillRect(sx - sz / 2, sy - sz / 2, sz, sz);
   }
 
@@ -589,10 +581,10 @@ function drawWoodblockTierStamp(
 }
 
 /**
- * Renders Option C: a panoramic 5:3 (1500×900) Full-Bleed Top Paint + Ceramic Chin
- * share card PNG. Uses direct path fills with zero ctx.clip() or arcTo() calls
- * so Firefox Android / Gecko, Safari iOS, and Chromium all render identical
- * pixel-accurate split paint fields.
+ * Renders Option C: a panoramic 5:3 (3000×1800 physical / 1500×900 logical at 2×)
+ * Full-Bleed Top Paint + Ceramic Chin share card PNG. Uses direct path fills with
+ * zero ctx.clip() or arcTo() calls so Firefox Android / Gecko, Safari iOS, and
+ * Chromium all render identical pixel-accurate split paint fields.
  */
 export async function renderShareCardPng(
   input: ShareCardInput,
@@ -605,8 +597,8 @@ export async function renderShareCardPng(
   const splitY = SHARE_CARD_SPLIT_Y;
   const halfW = width / 2;
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = SHARE_CARD_EXPORT_WIDTH;
+  canvas.height = SHARE_CARD_EXPORT_HEIGHT;
 
   const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
   if (!ctx) {
@@ -616,6 +608,7 @@ export async function renderShareCardPng(
   }
 
   try {
+    ctx.scale(SHARE_CARD_SCALE, SHARE_CARD_SCALE);
     const theme = input.theme ?? 'light';
     const palette = getShareCardPalette(theme);
     const targetHex = input.target.hex.toUpperCase();
@@ -643,7 +636,7 @@ export async function renderShareCardPng(
 
     // 3. Paint-Field Corner Tabs (6px rounded archival paper tabs with thin hairline borders)
     const tabInset = 24;
-    const hexTabH = 30;
+    const hexTabH = 26;
     drawPaintCornerTab(
       ctx,
       SHARE_CARD_TARGET_LABEL,
@@ -681,11 +674,11 @@ export async function renderShareCardPng(
       palette,
     );
 
-    // 4. Bottom Ceramic Chin Layout (content band y: 444..816, colophon footer y: 816..900)
+    // 4. Bottom Ceramic Chin Layout (content band y: 444..804, colophon footer y: 804..900)
     const marginX = 56;
     const rightEdgeX = width - marginX; // 1444
-    const footerRuleY = 816;
-    const chinMidY = (splitY + footerRuleY) / 2; // 630
+    const footerRuleY = 804;
+    const chinMidY = (splitY + footerRuleY) / 2; // 624
 
     // Left Editorial Stack (x: 56..960)
     const leftX = marginX;
@@ -841,22 +834,22 @@ export async function renderShareCardPng(
       }
     }
 
-    // 5. Right-Side Score Block (vertically centered inside bottom ceramic chin y: 444..816)
-    const stampH = 40;
+    // 5. Right-Side Score Block (vertically centered inside bottom ceramic chin y: 444..804)
+    const stampH = 36;
     const gapStampToScore = 24;
     const scoreCapH = 68;
     const gapScoreToMeta = 22;
     const metaCapH = 17;
-    const scoreBlockTotalH = stampH + gapStampToScore + scoreCapH + gapScoreToMeta + metaCapH; // 171px
-    const scoreBlockTopY = Math.round(chinMidY - scoreBlockTotalH / 2); // 545
+    const scoreBlockTotalH = stampH + gapStampToScore + scoreCapH + gapScoreToMeta + metaCapH; // 167px
+    const scoreBlockTopY = Math.round(chinMidY - scoreBlockTotalH / 2); // 541
 
     const stamp = getStudioStampMeta(input.score, input.deltaE, theme);
-    const stampCenterY = scoreBlockTopY + stampH / 2; // 565
+    const stampCenterY = scoreBlockTopY + stampH / 2; // 559
     const stampSeed = Math.round(input.score * 100) * 31 + Math.round(input.deltaE * 100) * 17;
     drawWoodblockTierStamp(ctx, rightEdgeX, stampCenterY, stamp, palette, stampSeed);
 
     const scoreStr = `${input.score.toFixed(1)}%`;
-    const scoreBaselineY = scoreBlockTopY + stampH + gapStampToScore + scoreCapH; // 677
+    const scoreBaselineY = scoreBlockTopY + stampH + gapStampToScore + scoreCapH; // 669
     ctx.font = '800 92px "Plus Jakarta Sans", Nunito, system-ui, sans-serif';
     ctx.fillStyle = palette.inkPrimary;
     ctx.textAlign = 'right';
@@ -865,14 +858,14 @@ export async function renderShareCardPng(
 
     const countText = formatDabCount(input.dabsUsed);
     const dabsText = `${countText} ${countText === '1' ? 'dab' : 'dabs'}`;
-    const metaBaselineY = scoreBaselineY + gapScoreToMeta + metaCapH; // 716
+    const metaBaselineY = scoreBaselineY + gapScoreToMeta + metaCapH; // 708
     ctx.fillStyle = palette.inkMuted;
     ctx.font = '600 22px "Plus Jakarta Sans", system-ui, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
     ctx.fillText(`ΔE00 ${input.deltaE.toFixed(1)} · ${dabsText}`, rightEdgeX, metaBaselineY);
 
-    // 6. Quiet Colophon Footer (y: 816..900)
+    // 6. Quiet Colophon Footer (y: 804..900, centered y = 852)
     ctx.beginPath();
     ctx.moveTo(marginX, footerRuleY);
     ctx.lineTo(rightEdgeX, footerRuleY);
@@ -884,14 +877,18 @@ export async function renderShareCardPng(
     if (!logo && logoSrc !== '/assets/splotch-logo.png') {
       logo = await loadImage('/assets/splotch-logo.png');
     }
-    const colophonCenterY = 858;
+    const colophonCenterY = 852;
     if (logo && logo.naturalWidth > 0) {
-      const logoH = 36;
+      const logoH = SHARE_CARD_LOGO_HEIGHT;
       const logoW = (logo.naturalWidth / logo.naturalHeight) * logoH;
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(logo, marginX, Math.round(colophonCenterY - logoH / 2), logoW, logoH);
+      ctx.restore();
     } else {
       ctx.fillStyle = palette.inkPrimary;
-      ctx.font = '900 28px Nunito, "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.font = '900 32px Nunito, "Plus Jakarta Sans", system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText('Splotch', marginX, colophonCenterY);

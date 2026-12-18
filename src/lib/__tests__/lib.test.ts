@@ -32,8 +32,12 @@ import {
   getShareCardPalette,
   getStudioStampMeta,
   renderShareCardPng,
+  SHARE_CARD_EXPORT_HEIGHT,
+  SHARE_CARD_EXPORT_WIDTH,
   SHARE_CARD_HEIGHT,
+  SHARE_CARD_LOGO_HEIGHT,
   SHARE_CARD_PLAYER_LABEL,
+  SHARE_CARD_SCALE,
   SHARE_CARD_SPLIT_Y,
   SHARE_CARD_TAB_RADIUS,
   SHARE_CARD_TARGET_LABEL,
@@ -278,11 +282,15 @@ describe('Splotch Studio UI Libs', () => {
     expect(gray.profile.toLowerCase()).toContain('neutral');
   });
 
-  it('builds 1500x900 Option C full-bleed share card geometry, recipe strips, and clip-free runtime invariant', async () => {
+  it('builds 3000x1800 (2x Retina) Option C full-bleed share card with solid woodblock chop and clip-free invariant', async () => {
     expect(SHARE_CARD_WIDTH).toBe(1500);
     expect(SHARE_CARD_HEIGHT).toBe(900);
+    expect(SHARE_CARD_SCALE).toBe(2);
+    expect(SHARE_CARD_EXPORT_WIDTH).toBe(3000);
+    expect(SHARE_CARD_EXPORT_HEIGHT).toBe(1800);
     expect(SHARE_CARD_SPLIT_Y).toBe(444);
     expect(SHARE_CARD_TAB_RADIUS).toBe(6);
+    expect(SHARE_CARD_LOGO_HEIGHT).toBe(54);
     expect(SHARE_CARD_TARGET_LABEL).toBe('TARGET');
     expect(SHARE_CARD_PLAYER_LABEL).toBe('MINE');
 
@@ -296,13 +304,18 @@ describe('Splotch Studio UI Libs', () => {
     expect(items.map((i) => i.amount)).toEqual([3, 2, 0.04]);
     expect(items.every((i) => !i.label.startsWith('0×'))).toBe(true);
 
-    // Runtime Canvas2D audit: verify zero clip()/arcTo(), full-bleed 0..444 split, and no ATELIER SEAL text
+    // Runtime Canvas2D audit: verify 3000x1800 2x scale, zero clip()/arcTo(), solid woodblock chop fill, and no ATELIER SEAL text
     const origDocument = globalThis.document;
     const fillRects: Array<{ fillStyle: string; x: number; y: number; w: number; h: number }> = [];
+    const fillStyles: string[] = [];
+    const strokeStyles: string[] = [];
+    const scaleCalls: Array<[number, number]> = [];
+    const canvasDims: Array<[number, number]> = [];
     const texts: string[] = [];
     let clipCalls = 0;
     let arcToCalls = 0;
     let currentFill = '';
+    let currentStroke = '';
 
     const mockCtx = {
       get fillStyle() {
@@ -311,14 +324,24 @@ describe('Splotch Studio UI Libs', () => {
       set fillStyle(v: string) {
         currentFill = v;
       },
-      strokeStyle: '',
+      get strokeStyle() {
+        return currentStroke;
+      },
+      set strokeStyle(v: string) {
+        currentStroke = v;
+      },
       lineWidth: 1,
       font: '',
       textAlign: 'left',
       textBaseline: 'alphabetic',
       globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'low',
       save() {},
       restore() {},
+      scale(sx: number, sy: number) {
+        scaleCalls.push([sx, sy]);
+      },
       translate() {},
       rotate() {},
       beginPath() {},
@@ -326,8 +349,12 @@ describe('Splotch Studio UI Libs', () => {
       moveTo() {},
       lineTo() {},
       arc() {},
-      fill() {},
-      stroke() {},
+      fill() {
+        fillStyles.push(currentFill);
+      },
+      stroke() {
+        strokeStyles.push(currentStroke);
+      },
       drawImage() {},
       clip() {
         clipCalls++;
@@ -350,16 +377,20 @@ describe('Splotch Studio UI Libs', () => {
     };
 
     try {
+      const mockCanvas = {
+        width: 0,
+        height: 0,
+        getContext: () => {
+          canvasDims.push([mockCanvas.width, mockCanvas.height]);
+          return mockCtx;
+        },
+        toDataURL: () => 'data:image/png;base64,AAAA',
+        toBlob: (cb: (b: Blob | null) => void) => cb(null),
+      };
       Object.defineProperty(globalThis, 'document', {
         configurable: true,
         value: {
-          createElement: () => ({
-            width: 0,
-            height: 0,
-            getContext: () => mockCtx,
-            toDataURL: () => 'data:image/png;base64,AAAA',
-            toBlob: (cb: (b: Blob | null) => void) => cb(null),
-          }),
+          createElement: () => mockCanvas,
         },
       });
 
@@ -379,8 +410,14 @@ describe('Splotch Studio UI Libs', () => {
       });
 
       expect(card).not.toBeNull();
+      expect(canvasDims).toEqual([[3000, 1800]]);
+      expect(scaleCalls).toEqual([[2, 2]]);
       expect(clipCalls).toBe(0);
       expect(arcToCalls).toBe(0);
+
+      // Verify solid-filled woodblock stamp uses fill() with tier ink and NEVER strokes an outline border
+      expect(fillStyles).toContain('#EB6B54');
+      expect(strokeStyles).not.toContain('#EB6B54');
 
       // Verify full-bleed top paint split (0..750 & 750..1500, y: 0..444) + #2E2C29 ceramic chin (y: 444..900)
       expect(fillRects[0]).toEqual({
@@ -419,39 +456,81 @@ describe('Splotch Studio UI Libs', () => {
     }
   });
 
-  it('resolves theme-aware archival paper (#F6F3EC / softer #2E2C29), corner tabs, and tier stamp inks', () => {
+  it('resolves theme-aware archival paper (#F6F3EC / softer #2E2C29), quieter HEX tabs, and solid woodblock stamp inks', () => {
     const light = getShareCardPalette('light');
     expect(light.isDark).toBe(false);
     expect(light.paperHex).toBe('#F6F3EC');
     expect(light.inkPrimary).toBe('#1C1917');
     expect(light.tabFill).toBe('#F8F6F1');
+    expect(light.tabHexFill).toBe('rgba(246, 243, 236, 0.72)');
     expect(light.tabLabelInk).toBe('#1C1917');
-    expect(light.tabHexInk).not.toBe(light.tabLabelInk);
+    expect(light.tabHexInk).toBe('rgba(28, 25, 23, 0.56)');
 
     const dark = getShareCardPalette('dark');
     expect(dark.isDark).toBe(true);
     expect(dark.paperHex).toBe('#2E2C29');
     expect(dark.inkPrimary).toBe('#F3EFE8');
     expect(dark.tabFill).toBe('#363430');
+    expect(dark.tabHexFill).toBe('rgba(46, 44, 41, 0.74)');
     expect(dark.tabLabelInk).toBe('#F3EFE8');
-    expect(dark.tabHexInk).not.toBe(dark.tabLabelInk);
+    expect(dark.tabHexInk).toBe('rgba(243, 239, 232, 0.62)');
 
     const dim = getShareCardPalette('dim');
     expect(dim.isDark).toBe(true);
     expect(dim.paperHex).toBe('#2E2C29');
     expect(dim.tabFill).toBe('#363430');
 
-    expect(getStudioStampMeta(99.7, 0.3, 'light')).toEqual({ label: 'PERFECT', ink: '#2D6A4F' });
-    expect(getStudioStampMeta(98.1, 0.9, 'light')).toEqual({ label: 'MASTER EYE', ink: '#2D6A4F' });
-    expect(getStudioStampMeta(96.8, 1.3, 'light')).toEqual({ label: 'EXCELLENT', ink: '#B83B28' });
-    expect(getStudioStampMeta(89.5, 2.8, 'light')).toEqual({ label: 'GREAT EYE', ink: '#B83B28' });
-    expect(getStudioStampMeta(76.0, 6.2, 'light')).toEqual({ label: 'CLOSE', ink: '#9A6324' });
-    expect(getStudioStampMeta(52.0, 14.0, 'light')).toEqual({ label: 'WARM UP', ink: '#57534E' });
+    expect(getStudioStampMeta(99.7, 0.3, 'light')).toEqual({
+      label: 'PERFECT',
+      ink: '#2D6A4F',
+      textInk: '#F6F3EC',
+    });
+    expect(getStudioStampMeta(98.1, 0.9, 'light')).toEqual({
+      label: 'MASTER EYE',
+      ink: '#2D6A4F',
+      textInk: '#F6F3EC',
+    });
+    expect(getStudioStampMeta(96.8, 1.3, 'light')).toEqual({
+      label: 'EXCELLENT',
+      ink: '#B83B28',
+      textInk: '#F6F3EC',
+    });
+    expect(getStudioStampMeta(89.5, 2.8, 'light')).toEqual({
+      label: 'GREAT EYE',
+      ink: '#B83B28',
+      textInk: '#F6F3EC',
+    });
+    expect(getStudioStampMeta(76.0, 6.2, 'light')).toEqual({
+      label: 'CLOSE',
+      ink: '#9A6324',
+      textInk: '#F6F3EC',
+    });
+    expect(getStudioStampMeta(52.0, 14.0, 'light')).toEqual({
+      label: 'WARM UP',
+      ink: '#57534E',
+      textInk: '#F6F3EC',
+    });
 
-    expect(getStudioStampMeta(99.7, 0.3, 'dark').ink).toBe('#5EC295');
-    expect(getStudioStampMeta(96.8, 1.3, 'dark').ink).toBe('#EB6B54');
-    expect(getStudioStampMeta(76.0, 6.2, 'dim').ink).toBe('#E0A458');
-    expect(getStudioStampMeta(52.0, 14.0, 'dark').ink).toBe('#B5AEA6');
+    expect(getStudioStampMeta(99.7, 0.3, 'dark')).toEqual({
+      label: 'PERFECT',
+      ink: '#5EC295',
+      textInk: '#1C1917',
+    });
+    expect(getStudioStampMeta(96.8, 1.3, 'dark')).toEqual({
+      label: 'EXCELLENT',
+      ink: '#EB6B54',
+      textInk: '#1C1917',
+    });
+    expect(getStudioStampMeta(76.0, 6.2, 'dim')).toEqual({
+      label: 'CLOSE',
+      ink: '#E0A458',
+      textInk: '#1C1917',
+    });
+    expect(getStudioStampMeta(52.0, 14.0, 'dark')).toEqual({
+      label: 'WARM UP',
+      ink: '#B5AEA6',
+      textInk: '#1C1917',
+    });
   });
 
   it('persists volume and vibrationEnabled defaults and clamps invalid stored volume', () => {
