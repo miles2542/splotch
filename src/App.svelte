@@ -6,6 +6,7 @@
     canAddDab,
     canTossHalf,
     clearMix,
+    createEmptyAmounts,
     createPigmentMix,
     getArtistCoaching,
     hexToSRGB,
@@ -18,6 +19,8 @@
     totalVolume,
     undo,
     type CoachingResult,
+    type EndlessDifficulty,
+    type PigmentAmounts,
     type PigmentDef,
     type PigmentMix,
     type SolverResult,
@@ -43,9 +46,9 @@
     getIslandSurfaceHex,
     getTodayDateKey,
     loadPersistedState,
-    parseChallengeFromSearch,
     recordRoundResult,
     resetProgress,
+    resolveStartupTarget,
     savePersistedState,
     type ActiveTarget,
     type DarkMatMode,
@@ -71,17 +74,15 @@
 
   const todayKey = getTodayDateKey();
   const dailyNumber = getDailyNumber(todayKey);
+  const initialPersisted = loadPersistedState();
 
-  function resolveInitialTarget(): ActiveTarget {
-    if (typeof window !== 'undefined') {
-      const challenge = parseChallengeFromSearch(window.location.search);
-      if (challenge) return challenge;
-    }
-    return getDailyTarget(todayKey);
-  }
-
-  let persisted = $state<PersistedSplotchState>(loadPersistedState());
-  let target = $state<ActiveTarget>(resolveInitialTarget());
+  let persisted = $state<PersistedSplotchState>(initialPersisted);
+  let target = $state<ActiveTarget>(
+    resolveStartupTarget(initialPersisted, {
+      search: typeof window !== 'undefined' ? window.location.search : '',
+      todayKey,
+    }),
+  );
   let mix = $state<PigmentMix>(createPigmentMix('classic_10dab'));
   let isBlended = $state(false);
 
@@ -125,11 +126,15 @@
   let breakdownOpenerEl = $state.raw<HTMLElement | null>(null);
 
   let roundBreakdown = $state<{
+    target: ActiveTarget;
     mixHex: string;
+    mixAmounts: Readonly<PigmentAmounts>;
+    closenessArc: readonly number[];
     coaching: CoachingResult;
     optimal: SolverResult;
     dabsUsed: number;
     newlyUnlockedSwatch: boolean;
+    isSavedDailyReview?: boolean;
   } | null>(null);
 
   const slab = new SlabEngine();
@@ -151,7 +156,8 @@
   const surfaceHex = $derived(
     getIslandSurfaceHex(persisted.settings.theme, persisted.settings.darkMat),
   );
-  const dailyDoneToday = $derived(Boolean(persisted.dailyCompleted[todayKey]));
+  const todayDailyCompletion = $derived(persisted.dailyCompleted[todayKey] ?? null);
+  const dailyDoneToday = $derived(Boolean(todayDailyCompletion));
   const swatchCount = $derived(Object.keys(persisted.swatchbook).length);
 
   let unmountAudio: (() => void) | null = null;
@@ -316,16 +322,59 @@
 
   function handleSelectMode(mode: Exclude<GameMode, 'challenge' | 'custom'>) {
     if (mode === 'daily') {
-      resetRound(getDailyTarget(todayKey));
+      const currentTodayKey = getTodayDateKey();
+      const savedDaily = persisted.dailyCompleted[currentTodayKey];
+      if (savedDaily) {
+        const dailyTarget = getDailyTarget(currentTodayKey);
+        const coaching = getArtistCoaching(savedDaily.mixHex, savedDaily.targetHex);
+        const optimal = solveRecipe(savedDaily.targetHex, {
+          maxDabs: 10,
+          knownRecipe: dailyTarget.generated?.recipe,
+        });
+        roundBreakdown = {
+          target: dailyTarget,
+          mixHex: savedDaily.mixHex.toUpperCase(),
+          mixAmounts: savedDaily.mixAmounts ?? createEmptyAmounts(),
+          closenessArc: savedDaily.closenessArc ?? [savedDaily.score],
+          coaching,
+          optimal,
+          dabsUsed: savedDaily.dabsUsed,
+          newlyUnlockedSwatch: false,
+          isSavedDailyReview: true,
+        };
+        showBreakdown = true;
+        logStudioEvent('mode_change', { mode: 'daily_review', target: dailyTarget.hex });
+        return;
+      }
+      resetRound(getDailyTarget(currentTodayKey));
     } else {
-      resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe));
+      resetRound(
+        createEndlessTarget(
+          undefined,
+          persisted.settings.endlessVibe,
+          persisted.settings.endlessDifficulty,
+        ),
+      );
     }
     logStudioEvent('mode_change', { mode, target: target.hex });
   }
 
+  function handleSelectDifficulty(difficulty: EndlessDifficulty) {
+    updateSettings({ endlessDifficulty: difficulty });
+    resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe, difficulty));
+    logStudioEvent('difficulty_change', {
+      difficulty,
+      vibe: persisted.settings.endlessVibe,
+      target: target.hex,
+    });
+    const label =
+      difficulty === 'hard' ? 'Hard' : difficulty === 'impossible' ? 'Impossible' : 'Standard';
+    showToast(`Endless · ${label}`, { durationMs: 1800 });
+  }
+
   function handleSelectVibe(vibe: StudioVibe) {
     updateSettings({ endlessVibe: vibe });
-    resetRound(createEndlessTarget(undefined, vibe));
+    resetRound(createEndlessTarget(undefined, vibe, persisted.settings.endlessDifficulty));
     logStudioEvent('vibe_change', { vibe, target: target.hex });
     const vibeDef = STUDIO_VIBE_BY_ID[vibe];
     showToast(`Switched to ${vibeDef.label}`, { durationMs: 2000 });
@@ -564,8 +613,13 @@
     }
 
     const coaching = getArtistCoaching(finalHex, target.hex);
-    const optimal = solveRecipe(target.hex, { maxDabs: 10 });
+    const optimal = solveRecipe(target.hex, {
+      maxDabs: 10,
+      knownRecipe: target.generated?.recipe,
+    });
     const dabsUsed = totalVolume(mix);
+    const snapshotAmounts: PigmentAmounts = { ...mix.amounts };
+    const snapshotArc = [...closenessArc];
 
     const { state: nextPersisted, newlyUnlockedSwatch } = recordRoundResult(persisted, {
       target,
@@ -573,12 +627,17 @@
       score: coaching.score,
       deltaE: coaching.deltaE,
       dabsUsed,
+      mixAmounts: snapshotAmounts,
+      closenessArc: snapshotArc,
     });
     persisted = nextPersisted;
     savePersistedState(persisted);
 
     roundBreakdown = {
+      target,
       mixHex: finalHex.toUpperCase(),
+      mixAmounts: snapshotAmounts,
+      closenessArc: snapshotArc,
       coaching,
       optimal,
       dabsUsed,
@@ -741,7 +800,20 @@
   }
 
   function handleCloseBreakdown() {
+    const completedCurrentDaily =
+      target.mode === 'daily' &&
+      Boolean(persisted.dailyCompleted[target.dateKey ?? getTodayDateKey()]);
     showBreakdown = false;
+    if (completedCurrentDaily) {
+      resetRound(
+        createEndlessTarget(
+          undefined,
+          persisted.settings.endlessVibe,
+          persisted.settings.endlessDifficulty,
+        ),
+      );
+      return;
+    }
     if (didReplayOptimalSinceMix) {
       didReplayOptimalSinceMix = false;
       rebuildSlabFromMix(mix, { blended: true });
@@ -817,10 +889,13 @@
     {target}
     {dailyNumber}
     {dailyDoneToday}
+    dailyCompletion={todayDailyCompletion}
     endlessVibe={persisted.settings.endlessVibe}
+    endlessDifficulty={persisted.settings.endlessDifficulty}
     {swatchCount}
     settingsOpen={showSettings}
     onSelectMode={handleSelectMode}
+    onSelectDifficulty={handleSelectDifficulty}
     onOpenPaletteStudio={() => (showPaletteStudio = true)}
     onOpenSwatchbook={() => (showSwatchbook = true)}
     onOpenSettings={() => (showSettings = true)}
@@ -879,11 +954,11 @@
 
 {#if showBreakdown && roundBreakdown}
   <RoundBreakdownSheet
-    {target}
+    target={roundBreakdown.target}
     mixHex={roundBreakdown.mixHex}
-    mixAmounts={mix.amounts}
+    mixAmounts={roundBreakdown.mixAmounts}
     dabsUsed={roundBreakdown.dabsUsed}
-    {closenessArc}
+    closenessArc={roundBreakdown.closenessArc}
     coaching={roundBreakdown.coaching}
     optimal={roundBreakdown.optimal}
     newlyUnlockedSwatch={roundBreakdown.newlyUnlockedSwatch}
@@ -895,8 +970,15 @@
       : 'light'}
     returnFocusTo={breakdownOpenerEl}
     onWatchOptimal={handleWatchOptimal}
-    onPlayNext={() => resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe))}
-    onRemix={() => resetRound(target)}
+    onPlayNext={() =>
+      resetRound(
+        createEndlessTarget(
+          undefined,
+          persisted.settings.endlessVibe,
+          persisted.settings.endlessDifficulty,
+        ),
+      )}
+    onRemix={() => resetRound(roundBreakdown?.target ?? target)}
     onClose={handleCloseBreakdown}
     onNotify={(msg) => {
       if (/share|copied|saved|card/i.test(msg)) {
@@ -917,9 +999,11 @@
 {#if showPaletteStudio}
   <PaletteStudioSheet
     activeVibe={persisted.settings.endlessVibe}
+    activeDifficulty={persisted.settings.endlessDifficulty}
     activeMode={target.mode}
     initialHex={target.hex}
     onSelectVibe={handleSelectVibe}
+    onSelectDifficulty={handleSelectDifficulty}
     onSelectCustomColor={handleSelectCustomColor}
     onClose={() => (showPaletteStudio = false)}
   />

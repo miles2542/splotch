@@ -1,16 +1,24 @@
 <script lang="ts">
-  import { STUDIO_VIBE_BY_ID, type StudioVibe } from '../engine/color';
-  import type { ActiveTarget, GameMode } from '../lib/gameState';
+  import {
+    ENDLESS_DIFFICULTIES,
+    STUDIO_VIBE_BY_ID,
+    type EndlessDifficulty,
+    type StudioVibe,
+  } from '../engine/color';
+  import type { ActiveTarget, DailyCompletion, GameMode } from '../lib/gameState';
   import { audioBridge } from '../lib/audioBridge';
 
   interface Props {
     target: ActiveTarget;
     dailyNumber: number;
     dailyDoneToday: boolean;
+    dailyCompletion?: DailyCompletion | null;
     endlessVibe: StudioVibe;
+    endlessDifficulty: EndlessDifficulty;
     swatchCount: number;
     settingsOpen?: boolean;
     onSelectMode: (mode: Exclude<GameMode, 'challenge' | 'custom'>) => void;
+    onSelectDifficulty: (difficulty: EndlessDifficulty) => void;
     onOpenPaletteStudio: () => void;
     onOpenSwatchbook: () => void;
     onOpenSettings: () => void;
@@ -20,10 +28,13 @@
     target,
     dailyNumber,
     dailyDoneToday,
+    dailyCompletion = null,
     endlessVibe,
+    endlessDifficulty,
     swatchCount,
     settingsOpen = false,
     onSelectMode,
+    onSelectDifficulty,
     onOpenPaletteStudio,
     onOpenSwatchbook,
     onOpenSettings,
@@ -60,6 +71,20 @@
     modeMenuOpen = false;
     onSelectMode(mode);
     modeTriggerEl?.focus();
+  }
+
+  function handleSelectDifficulty(difficulty: EndlessDifficulty) {
+    audioBridge.onButtonTap();
+    modeMenuOpen = false;
+    onSelectDifficulty(difficulty);
+    modeTriggerEl?.focus();
+  }
+
+  function getDifficultyPillStyle(tierId: EndlessDifficulty, active: boolean): string {
+    if (!active) return 'background-color: transparent; color: var(--studio-ink);';
+    if (tierId === 'hard') return 'background-color: #B84A2E; color: #FAF8F4;';
+    if (tierId === 'impossible') return 'background-color: #5B2349; color: #FAF8F4;';
+    return 'background-color: var(--cta-bg); color: var(--cta-fg);';
   }
 
   function handleWindowKeyDown(ev: KeyboardEvent) {
@@ -140,7 +165,7 @@
       aria-hidden={!modeMenuOpen}
       inert={!modeMenuOpen}
       data-open={modeMenuOpen ? 'true' : 'false'}
-      class="studio-popover studio-popover-left absolute left-0 top-12 z-50 w-52 rounded-[18px] p-1.5"
+      class="studio-popover studio-popover-left absolute left-0 top-12 z-50 w-[238px] rounded-[18px] p-1.5"
     >
       <button
         type="button"
@@ -151,7 +176,12 @@
       >
         <span>Daily #{dailyNumber}</span>
         {#if dailyDoneToday}
-          <span class="text-xs font-bold text-emerald-600 dark:text-emerald-400">Done</span>
+          <span
+            class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-meta text-[11px] font-extrabold tabular-nums"
+            style="background-color: #2D6A4F; color: #FAF8F4;"
+          >
+            ✓ {dailyCompletion ? `${dailyCompletion.score.toFixed(1)}%` : 'Done'}
+          </span>
         {:else}
           <span class="text-[11px] font-semibold opacity-60">Today</span>
         {/if}
@@ -174,6 +204,32 @@
         </span>
         <span class="text-[11px] font-semibold opacity-60">∞</span>
       </button>
+
+      <!-- Compact Native 3-Segment Endless Difficulty Pill -->
+      <div class="mt-1 px-1 pb-0.5">
+        <div
+          role="radiogroup"
+          aria-label="Endless difficulty"
+          data-difficulty-control="topbar"
+          class="grid grid-cols-3 rounded-full border p-0.5"
+          style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
+        >
+          {#each ENDLESS_DIFFICULTIES as tier (tier.id)}
+            {@const isSelected = endlessDifficulty === tier.id}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              data-difficulty-option={tier.id}
+              class="press-pill min-h-[30px] whitespace-nowrap rounded-full px-1.5 py-1 font-display text-[11px] font-extrabold tracking-[-0.01em]"
+              style={getDifficultyPillStyle(tier.id, isSelected)}
+              onclick={() => handleSelectDifficulty(tier.id)}
+            >
+              {tier.label}
+            </button>
+          {/each}
+        </div>
+      </div>
 
       <button
         type="button"

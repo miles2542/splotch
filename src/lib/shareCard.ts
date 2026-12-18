@@ -216,7 +216,7 @@ function formatDateTagUpper(dateKey?: string): string {
   return `${months[(m - 1) % 12]} ${d}, ${y}`;
 }
 
-function formatColophonModeTag(target: ActiveTarget): string {
+export function formatColophonModeTag(target: ActiveTarget): string {
   if (target.mode === 'daily' && target.dailyNumber) {
     return `DAILY #${target.dailyNumber}`;
   }
@@ -226,11 +226,19 @@ function formatColophonModeTag(target: ActiveTarget): string {
   if (target.mode === 'custom') {
     return 'CUSTOM MIX';
   }
+  const tierTag =
+    target.difficulty === 'hard'
+      ? 'HARD'
+      : target.difficulty === 'impossible'
+        ? 'IMPOSSIBLE'
+        : null;
   if (target.vibe && target.vibe !== 'all') {
     const shortLabel = SHORT_VIBE_LABELS[target.vibe] ?? STUDIO_VIBE_BY_ID[target.vibe]?.label;
-    return `ENDLESS · ${shortLabel.toUpperCase()}`;
+    return tierTag
+      ? `ENDLESS · ${shortLabel.toUpperCase()} · ${tierTag}`
+      : `ENDLESS · ${shortLabel.toUpperCase()}`;
   }
-  return 'ENDLESS STUDIO';
+  return tierTag ? `ENDLESS · ${tierTag}` : 'ENDLESS STUDIO';
 }
 
 /**
@@ -238,6 +246,12 @@ function formatColophonModeTag(target: ActiveTarget): string {
  * directly inside text (so iOS Safari / Messenger / Zalo Copy never strips the link).
  */
 export function buildSpoilerFreeShareText(input: ShareCardInput): string {
+  const endlessTierLabel =
+    input.target.difficulty === 'hard'
+      ? 'Hard'
+      : input.target.difficulty === 'impossible'
+        ? 'Impossible'
+        : null;
   const header =
     input.target.mode === 'daily' && input.target.dailyNumber
       ? `Splotch Daily #${input.target.dailyNumber} · ${input.target.colorName}`
@@ -245,7 +259,9 @@ export function buildSpoilerFreeShareText(input: ShareCardInput): string {
         ? `Splotch Challenge · ${input.target.colorName}`
         : input.target.mode === 'custom'
           ? `Splotch Custom · ${input.target.colorName}`
-          : `Splotch · ${input.target.colorName}`;
+          : endlessTierLabel
+            ? `Splotch Endless · ${endlessTierLabel} · ${input.target.colorName}`
+            : `Splotch · ${input.target.colorName}`;
 
   const arcSteps =
     input.closenessArc.length > 0

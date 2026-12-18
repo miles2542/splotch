@@ -17,6 +17,7 @@ import {
   parseChallengeFromSearch,
   recordRoundResult,
   resetProgress,
+  resolveStartupTarget,
   savePersistedState,
   type PersistedSplotchState,
 } from '../gameState';
@@ -29,6 +30,7 @@ import {
 import {
   buildRecipeStripItems,
   buildSpoilerFreeShareText,
+  formatColophonModeTag,
   getShareCardPalette,
   getStudioStampMeta,
   renderShareCardPng,
@@ -814,5 +816,155 @@ describe('Splotch Studio UI Libs', () => {
     // Specular peak adds restrained neutral satin catchlight (~0.13)
     const peak = tintSpritePixelLinear(1.0, midLin, stats, { specStrength: 0.13 });
     expect(peak[0] - midLin[0] * 1.04).toBeCloseTo(0.13, 2);
+  });
+
+  it('persists endlessDifficulty, formats colophon & spoiler-free share text cleanly for Standard/Hard/Impossible', () => {
+    const origStorage = globalThis.localStorage;
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: () => null,
+      length: 0,
+    } as Storage;
+
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: mockStorage,
+      });
+
+      const fresh = createDefaultState();
+      expect(fresh.settings.endlessDifficulty).toBe('standard');
+
+      savePersistedState({
+        ...fresh,
+        settings: { ...fresh.settings, endlessDifficulty: 'impossible' },
+      });
+      expect(loadPersistedState().settings.endlessDifficulty).toBe('impossible');
+
+      // Invalid stored difficulty falls back to 'standard'
+      store.set(
+        'splotch_state_v1',
+        JSON.stringify({
+          ...fresh,
+          settings: { ...fresh.settings, endlessDifficulty: 'ultra_mega' },
+        }),
+      );
+      expect(loadPersistedState().settings.endlessDifficulty).toBe('standard');
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: origStorage,
+      });
+    }
+
+    const stdAll = createEndlessTarget(101, 'all', 'standard');
+    const hardAll = createEndlessTarget(102, 'all', 'hard');
+    const impAll = createEndlessTarget(103, 'all', 'impossible');
+    const hardBotanical = createEndlessTarget(104, 'botanical', 'hard');
+    const impPastels = createEndlessTarget(105, 'pastels', 'impossible');
+
+    expect(formatColophonModeTag(stdAll)).toBe('ENDLESS STUDIO');
+    expect(formatColophonModeTag(hardAll)).toBe('ENDLESS · HARD');
+    expect(formatColophonModeTag(impAll)).toBe('ENDLESS · IMPOSSIBLE');
+    expect(formatColophonModeTag(hardBotanical)).toBe('ENDLESS · BOTANICAL · HARD');
+    expect(formatColophonModeTag(impPastels)).toBe('ENDLESS · PASTELS · IMPOSSIBLE');
+
+    const baseShare = {
+      mixHex: '#7A8E62',
+      score: 94.2,
+      deltaE: 1.8,
+      tier: 'Excellent' as const,
+      dabsUsed: 7,
+      closenessArc: [55, 78, 94.2],
+      shareUrl: 'https://splotch.weecee.dpdns.org/?t=7A8E62',
+    };
+
+    const stdText = buildSpoilerFreeShareText({ ...baseShare, target: stdAll });
+    const hardText = buildSpoilerFreeShareText({ ...baseShare, target: hardAll });
+    const impText = buildSpoilerFreeShareText({ ...baseShare, target: impAll });
+
+    expect(stdText).toContain(`Splotch · ${stdAll.colorName}`);
+    expect(stdText).not.toContain('Hard');
+    expect(stdText).not.toContain('Impossible');
+    expect(hardText).toContain(`Splotch Endless · Hard · ${hardAll.colorName}`);
+    expect(impText).toContain(`Splotch Endless · Impossible · ${impAll.colorName}`);
+  });
+
+  it('auto-switches completed Daily to Endless on startup, prevents overwriting Daily, and rolls over next day', () => {
+    const todayKey = '2026-12-18';
+    const tomorrowKey = '2026-12-19';
+    const base = createDefaultState();
+    let state: PersistedSplotchState = {
+      ...base,
+      settings: {
+        ...base.settings,
+        endlessVibe: 'ceramic',
+        endlessDifficulty: 'hard',
+      },
+    };
+
+    // Before completion: startup resolves today's Daily
+    const beforeComplete = resolveStartupTarget(state, { todayKey });
+    expect(beforeComplete.mode).toBe('daily');
+    expect(beforeComplete.dateKey).toBe(todayKey);
+
+    // Record first Daily completion with mixAmounts & closenessArc
+    const dailyMixAmounts = addDab(createPigmentMix('classic_10dab'), 'yellow_ochre', 2).amounts;
+    state = recordRoundResult(state, {
+      target: beforeComplete,
+      mixHex: '#C49540',
+      score: 91.4,
+      deltaE: 2.3,
+      dabsUsed: 2,
+      mixAmounts: dailyMixAmounts,
+      closenessArc: [62, 91.4],
+      now: new Date('2026-12-18T09:00:00Z'),
+    }).state;
+
+    expect(state.dailyCompleted[todayKey]?.score).toBe(91.4);
+    expect(state.dailyCompleted[todayKey]?.mixAmounts?.yellow_ochre).toBe(2);
+    expect(state.dailyCompleted[todayKey]?.closenessArc).toEqual([62, 91.4]);
+
+    // Replay guard: attempting to record today's Daily again does NOT overwrite saved completion
+    state = recordRoundResult(state, {
+      target: beforeComplete,
+      mixHex: beforeComplete.hex,
+      score: 100.0,
+      deltaE: 0,
+      dabsUsed: 5,
+      now: new Date('2026-12-18T10:00:00Z'),
+    }).state;
+    expect(state.dailyCompleted[todayKey]?.score).toBe(91.4);
+    expect(state.dailyCompleted[todayKey]?.mixHex).toBe('#C49540');
+
+    // After completion: startup auto-switches to Endless preserving vibe & difficulty
+    const afterComplete = resolveStartupTarget(state, { todayKey, endlessSeed: 777 });
+    expect(afterComplete.mode).toBe('endless');
+    expect(afterComplete.vibe).toBe('ceramic');
+    expect(afterComplete.difficulty).toBe('hard');
+
+    // Friend Challenge URL still takes precedence even when today's Daily is done
+    const challengeStart = resolveStartupTarget(state, {
+      todayKey,
+      search: '?t=B36B7E&by=Miles',
+    });
+    expect(challengeStart.mode).toBe('challenge');
+    expect(challengeStart.hex).toBe('#B36B7E');
+
+    // Next-day rollover: tomorrow's Daily opens normally as playable
+    const nextDayStart = resolveStartupTarget(state, { todayKey: tomorrowKey });
+    expect(nextDayStart.mode).toBe('daily');
+    expect(nextDayStart.dateKey).toBe(tomorrowKey);
+    expect(nextDayStart.dailyNumber).toBe(getDailyNumber(tomorrowKey));
   });
 });

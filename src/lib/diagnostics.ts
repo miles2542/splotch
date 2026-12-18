@@ -14,6 +14,7 @@ export type StudioDiagnosticEventType =
   | 'done'
   | 'mode_change'
   | 'vibe_change'
+  | 'difficulty_change'
   | 'theme_change'
   | 'share_card'
   | 'webgl_init'

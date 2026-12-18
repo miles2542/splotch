@@ -69,6 +69,27 @@
     return null;
   });
 
+  const difficultyBadge = $derived.by(() => {
+    if (target.mode !== 'endless') return null;
+    if (target.difficulty === 'hard') {
+      return {
+        id: 'hard' as const,
+        label: 'HARD',
+        style:
+          'background-color: #B84A2E; color: #FAF8F4; border-color: rgba(255, 255, 255, 0.22);',
+      };
+    }
+    if (target.difficulty === 'impossible') {
+      return {
+        id: 'impossible' as const,
+        label: 'IMPOSSIBLE',
+        style:
+          'background-color: #5B2349; color: #FAF8F4; border-color: rgba(255, 255, 255, 0.24);',
+      };
+    }
+    return null;
+  });
+
   const inspection = $derived(inspectTargetColor(target.hex));
 
   let inspectorOpen = $state(false);
@@ -211,13 +232,22 @@
 
   <!-- Right: Target Meta & 10-Pip Capacity Bar -->
   <div class="min-w-0 flex-1">
-    <div class="flex items-center gap-1.5">
+    <div class="flex min-w-0 items-center gap-1.5">
       <span
-        class="font-meta text-[10.5px] font-bold uppercase tracking-[0.07em]"
+        class="shrink-0 font-meta text-[10.5px] font-bold uppercase tracking-[0.07em]"
         style="color: var(--island-ink-muted);"
       >
         Target
       </span>
+      {#if difficultyBadge}
+        <span
+          data-difficulty-badge={difficultyBadge.id}
+          class="shrink-0 rounded-full border px-1.5 py-0.5 font-meta text-[9.5px] font-extrabold uppercase tracking-[0.05em] leading-none"
+          style={difficultyBadge.style}
+        >
+          {difficultyBadge.label}
+        </span>
+      {/if}
       {#if target.challenge}
         <span
           class="truncate rounded-full px-1.5 py-0.5 font-meta text-[10px] font-bold"

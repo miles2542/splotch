@@ -2,7 +2,9 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import {
     colorToOKLCh,
+    ENDLESS_DIFFICULTIES,
     STUDIO_VIBES,
+    type EndlessDifficulty,
     type StudioVibe,
     type StudioVibeDef,
   } from '../engine/color';
@@ -22,20 +24,24 @@
 
   interface Props {
     activeVibe: StudioVibe;
+    activeDifficulty: EndlessDifficulty;
     activeMode: GameMode;
     initialTab?: PaletteStudioTab;
     initialHex?: string;
     onSelectVibe: (vibe: StudioVibe) => void;
+    onSelectDifficulty: (difficulty: EndlessDifficulty) => void;
     onSelectCustomColor: (hex: string, source: 'picker' | 'photo') => void;
     onClose: () => void;
   }
 
   let {
     activeVibe,
+    activeDifficulty,
     activeMode,
     initialTab = 'vibes',
     initialHex = '#8FA368',
     onSelectVibe,
+    onSelectDifficulty,
     onSelectCustomColor,
     onClose,
   }: Props = $props();
@@ -154,6 +160,18 @@
     audioBridge.onButtonTap();
     onSelectVibe(vibe.id);
     requestClose();
+  }
+
+  function handlePickDifficulty(difficulty: EndlessDifficulty) {
+    audioBridge.onButtonTap();
+    onSelectDifficulty(difficulty);
+  }
+
+  function getDifficultyPillStyle(tierId: EndlessDifficulty, active: boolean): string {
+    if (!active) return 'background-color: transparent; color: var(--studio-ink);';
+    if (tierId === 'hard') return 'background-color: #B84A2E; color: #FAF8F4;';
+    if (tierId === 'impossible') return 'background-color: #5B2349; color: #FAF8F4;';
+    return 'background-color: var(--cta-bg); color: var(--cta-fg);';
   }
 
   function handleMixPickedColor() {
@@ -497,6 +515,44 @@
       {#if activeTab === 'vibes'}
         <!-- TAB 1: STUDIO VIBES -->
         <div class="space-y-3.5">
+          <!-- Endless Difficulty Selector (mirrored from Mode menu) -->
+          <div>
+            <div class="mb-1.5 flex items-center justify-between gap-2">
+              <span class="font-meta text-[10.5px] font-bold uppercase tracking-[0.07em] opacity-60">
+                Endless Difficulty
+              </span>
+              <span class="font-meta text-[10.5px] font-semibold opacity-55">
+                {activeDifficulty === 'hard'
+                  ? '3–4 pigments · deep mixes'
+                  : activeDifficulty === 'impossible'
+                    ? 'Multi-toss & 4-pigment traps'
+                    : '2–4 pigments · balanced'}
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Endless difficulty"
+              data-difficulty-control="studio"
+              class="grid grid-cols-3 rounded-full border p-1"
+              style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
+            >
+              {#each ENDLESS_DIFFICULTIES as tier (tier.id)}
+                {@const isSelected = activeDifficulty === tier.id}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  data-difficulty-option={tier.id}
+                  class="press-pill min-h-[34px] whitespace-nowrap rounded-full px-2 py-1 font-display text-[12px] font-extrabold tracking-[-0.01em]"
+                  style={getDifficultyPillStyle(tier.id, isSelected)}
+                  onclick={() => handlePickDifficulty(tier.id)}
+                >
+                  {tier.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
           <!-- All Studio -->
           <div>
             {#each allVibes as vibe (vibe.id)}

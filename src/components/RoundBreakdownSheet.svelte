@@ -120,17 +120,24 @@
     return { label: 'WARMING UP', tier: 'warm' as const };
   });
 
-  const modePillLabel = $derived(
-    target.mode === 'daily' && target.dailyNumber
-      ? `Daily #${target.dailyNumber}`
-      : target.mode === 'challenge'
-        ? 'Challenge'
-        : target.mode === 'custom'
-          ? 'Custom Mix'
-          : target.vibe && target.vibe !== 'all'
-            ? STUDIO_VIBE_BY_ID[target.vibe].label
-            : 'Endless',
-  );
+  const modePillLabel = $derived.by(() => {
+    if (target.mode === 'daily' && target.dailyNumber) {
+      return `Daily #${target.dailyNumber}`;
+    }
+    if (target.mode === 'challenge') return 'Challenge';
+    if (target.mode === 'custom') return 'Custom Mix';
+    const tierLabel =
+      target.difficulty === 'hard'
+        ? 'Hard'
+        : target.difficulty === 'impossible'
+          ? 'Impossible'
+          : null;
+    if (target.vibe && target.vibe !== 'all') {
+      const vibeLabel = STUDIO_VIBE_BY_ID[target.vibe].label;
+      return tierLabel ? `${vibeLabel} · ${tierLabel}` : vibeLabel;
+    }
+    return tierLabel ? `Endless · ${tierLabel}` : 'Endless';
+  });
 
   const shareUrl = $derived(
     typeof window !== 'undefined'
@@ -747,20 +754,29 @@
             </span>
           </div>
           <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {#each playerBeads as item (item.pigmentId)}
-              {@const pig = PIGMENT_BY_ID[item.pigmentId]}
-              <span
-                title="{pig.name} ({formatDabCount(item.amount)})"
-                class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-meta text-[11.5px] font-bold tabular-nums"
-                style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
-              >
+            {#if playerBeads.length > 0}
+              {#each playerBeads as item (item.pigmentId)}
+                {@const pig = PIGMENT_BY_ID[item.pigmentId]}
                 <span
-                  class="h-3 w-3 shrink-0 rounded-full border border-black/20 shadow-[inset_0_1px_1px_rgba(255,255,255,0.4)]"
-                  style="background-color: {pig.hex};"
-                ></span>
-                <span>{formatDabCount(item.amount)}</span>
+                  title="{pig.name} ({formatDabCount(item.amount)})"
+                  class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-meta text-[11.5px] font-bold tabular-nums"
+                  style="border-color: var(--studio-hairline); background-color: var(--studio-surface-muted);"
+                >
+                  <span
+                    class="h-3 w-3 shrink-0 rounded-full border border-black/20 shadow-[inset_0_1px_1px_rgba(255,255,255,0.4)]"
+                    style="background-color: {pig.hex};"
+                  ></span>
+                  <span>{formatDabCount(item.amount)}</span>
+                </span>
+              {/each}
+            {:else}
+              <span
+                class="font-meta text-[11.5px] font-semibold"
+                style="color: var(--studio-ink-muted);"
+              >
+                Completed in {formattedDabsUsed} {formattedDabsUsed === '1' ? 'dab' : 'dabs'}
               </span>
-            {/each}
+            {/if}
           </div>
         </div>
 
@@ -895,19 +911,21 @@
       style="border-color: var(--studio-hairline); background-color: var(--studio-surface); padding-bottom: max(14px, env(safe-area-inset-bottom));"
     >
       <div class="flex items-center gap-2.5">
+        {#if target.mode !== 'daily'}
+          <button
+            type="button"
+            class="tactile-btn h-11.5 flex-1 whitespace-nowrap rounded-full px-3 text-[14px]"
+            onclick={() => {
+              audioBridge.onButtonTap();
+              onRemix();
+            }}
+          >
+            Remix
+          </button>
+        {/if}
         <button
           type="button"
-          class="tactile-btn h-11.5 flex-1 whitespace-nowrap rounded-full px-3 text-[14px]"
-          onclick={() => {
-            audioBridge.onButtonTap();
-            onRemix();
-          }}
-        >
-          Remix
-        </button>
-        <button
-          type="button"
-          class="tactile-btn tactile-btn-primary h-11.5 flex-[1.45] whitespace-nowrap rounded-full px-4 text-[15px]"
+          class="tactile-btn tactile-btn-primary h-11.5 {target.mode === 'daily' ? 'w-full' : 'flex-[1.45]'} whitespace-nowrap rounded-full px-4 text-[15px]"
           onclick={() => {
             audioBridge.onButtonTap();
             onPlayNext();

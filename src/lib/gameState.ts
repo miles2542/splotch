@@ -4,10 +4,12 @@ import {
   createPigmentMix,
   deltaE00,
   generateTargetColor,
+  isEndlessDifficulty,
   isStudioVibe,
   mixPigmentsToHex,
   scoreFromDeltaE,
   tossHalf,
+  type EndlessDifficulty,
   type GeneratedTarget,
   type PigmentAmounts,
   type SlabAction,
@@ -35,6 +37,7 @@ export interface ActiveTarget {
   readonly dailyNumber?: number;
   readonly dateKey?: string;
   readonly vibe?: StudioVibe;
+  readonly difficulty?: EndlessDifficulty;
   readonly customSource?: 'picker' | 'photo';
   readonly generated?: GeneratedTarget;
   readonly challenge?: FriendChallenge;
@@ -61,6 +64,8 @@ export interface DailyCompletion {
   readonly score: number;
   readonly deltaE: number;
   readonly dabsUsed: number;
+  readonly mixAmounts?: PigmentAmounts;
+  readonly closenessArc?: number[];
 }
 
 export interface SwatchbookEntry {
@@ -83,6 +88,7 @@ export interface SplotchSettings {
   hasSeenTour: boolean;
   playerName: string;
   endlessVibe: StudioVibe;
+  endlessDifficulty: EndlessDifficulty;
 }
 
 export interface PersistedSplotchState {
@@ -154,16 +160,21 @@ export function getDailyTarget(dateKey: string = getTodayDateKey()): ActiveTarge
 export function createEndlessTarget(
   seed?: number,
   vibe: StudioVibe = 'all',
+  difficulty: EndlessDifficulty = 'standard',
 ): ActiveTarget {
   const resolvedSeed = seed ?? ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
   const resolvedVibe: StudioVibe = isStudioVibe(vibe) ? vibe : 'all';
+  const resolvedDifficulty: EndlessDifficulty = isEndlessDifficulty(difficulty)
+    ? difficulty
+    : 'standard';
   const generated = generateTargetColor({
     seed: resolvedSeed,
     minDabs: 3,
-    maxDabs: 8,
-    minPigments: 2,
+    maxDabs: resolvedDifficulty === 'standard' ? 8 : 10,
+    minPigments: resolvedDifficulty === 'standard' ? 2 : 3,
     maxPigments: 4,
     vibe: resolvedVibe,
+    difficulty: resolvedDifficulty,
     ...(resolvedVibe === 'all' ? { minLightness: 0.3, maxLightness: 0.88 } : {}),
   });
   const colorName = getNearestColorName(generated.hex).name;
@@ -172,8 +183,35 @@ export function createEndlessTarget(
     hex: generated.hex.toUpperCase(),
     colorName,
     vibe: resolvedVibe,
+    difficulty: resolvedDifficulty,
     generated,
   };
+}
+
+/**
+ * Resolves the initial target on app startup:
+ * 1. Explicit Friend Challenge URL (`?t=...`) takes priority.
+ * 2. If today's Daily is already completed, auto-switch directly to Endless
+ *    preserving the player's saved Vibe and Endless difficulty tier.
+ * 3. Otherwise load today's Daily puzzle.
+ */
+export function resolveStartupTarget(
+  state: PersistedSplotchState,
+  options: { search?: string; todayKey?: string; endlessSeed?: number } = {},
+): ActiveTarget {
+  if (options.search) {
+    const challenge = parseChallengeFromSearch(options.search);
+    if (challenge) return challenge;
+  }
+  const today = options.todayKey ?? getTodayDateKey();
+  if (state.dailyCompleted[today]) {
+    return createEndlessTarget(
+      options.endlessSeed,
+      state.settings.endlessVibe,
+      state.settings.endlessDifficulty,
+    );
+  }
+  return getDailyTarget(today);
 }
 
 export function createCustomTarget(
@@ -268,6 +306,7 @@ export function createDefaultState(): PersistedSplotchState {
       hasSeenTour: false,
       playerName: '',
       endlessVibe: 'all',
+      endlessDifficulty: 'standard',
     },
     dailyCompleted: {},
     history: [],
@@ -299,6 +338,9 @@ export function loadPersistedState(): PersistedSplotchState {
     const mergedVibe: StudioVibe = isStudioVibe(rawSettings.endlessVibe)
       ? rawSettings.endlessVibe
       : fallback.settings.endlessVibe;
+    const mergedDifficulty: EndlessDifficulty = isEndlessDifficulty(rawSettings.endlessDifficulty)
+      ? rawSettings.endlessDifficulty
+      : fallback.settings.endlessDifficulty;
 
     return {
       version: 1,
@@ -309,6 +351,7 @@ export function loadPersistedState(): PersistedSplotchState {
         vibrationEnabled: mergedVibration,
         hasSeenTour: mergedHasSeenTour,
         endlessVibe: mergedVibe,
+        endlessDifficulty: mergedDifficulty,
       },
       dailyCompleted:
         parsed.dailyCompleted && typeof parsed.dailyCompleted === 'object'
@@ -353,6 +396,8 @@ export function recordRoundResult(
     score: number;
     deltaE: number;
     dabsUsed: number;
+    mixAmounts?: Readonly<PigmentAmounts>;
+    closenessArc?: readonly number[];
     now?: Date;
   },
 ): { state: PersistedSplotchState; newlyUnlockedSwatch: boolean } {
@@ -376,7 +421,7 @@ export function recordRoundResult(
   const nextDaily = { ...state.dailyCompleted };
   if (result.target.mode === 'daily') {
     const prev = nextDaily[dateKey];
-    if (!prev || roundedScore > prev.score) {
+    if (!prev) {
       nextDaily[dateKey] = {
         dateKey,
         dailyNumber: result.target.dailyNumber ?? getDailyNumber(dateKey),
@@ -386,6 +431,8 @@ export function recordRoundResult(
         score: roundedScore,
         deltaE: roundedDeltaE,
         dabsUsed: entry.dabsUsed,
+        ...(result.mixAmounts ? { mixAmounts: { ...result.mixAmounts } } : {}),
+        ...(result.closenessArc ? { closenessArc: [...result.closenessArc] } : {}),
       };
     }
   }
