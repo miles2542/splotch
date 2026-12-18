@@ -46,7 +46,10 @@ import {
 import {
   analyzeSpriteLuminance,
   linearToSrgb,
+  srgbToLinear,
+  TARGET_SWATCH_SHADOW_FLOOR,
   tintRgbaBuffer,
+  tintSpritePixelLinear,
 } from '../pigmentTint';
 
 describe('Splotch Studio UI Libs', () => {
@@ -788,5 +791,28 @@ describe('Splotch Studio UI Libs', () => {
         value: origStorage,
       });
     }
+  });
+
+  it('enforces Target Swatch shadow floor >= 0.68 and restrained satin specular parity in pigmentTint', () => {
+    expect(TARGET_SWATCH_SHADOW_FLOOR).toBeCloseTo(0.68, 2);
+
+    const stats = { medianLum: 0.78, specLum: 0.90, maxLum: 1.0, opaqueCount: 100 };
+    const midLin: [number, number, number] = [srgbToLinear(0.70), srgbToLinear(0.42), srgbToLinear(0.49)];
+
+    // Deep photographic trough (lum = 0.10) must not plunge below 0.68x target linear luminance
+    const trough = tintSpritePixelLinear(0.10, midLin, stats, { specStrength: 0.13 });
+    expect(trough[0] / midLin[0]).toBeCloseTo(0.68, 2);
+    expect(trough[1] / midLin[1]).toBeCloseTo(0.68, 2);
+    expect(trough[2] / midLin[2]).toBeCloseTo(0.68, 2);
+
+    // Median body reproduces exact target color (1.00x)
+    const body = tintSpritePixelLinear(stats.medianLum, midLin, stats, { specStrength: 0.13 });
+    expect(body[0]).toBeCloseTo(midLin[0], 4);
+    expect(body[1]).toBeCloseTo(midLin[1], 4);
+    expect(body[2]).toBeCloseTo(midLin[2], 4);
+
+    // Specular peak adds restrained neutral satin catchlight (~0.13)
+    const peak = tintSpritePixelLinear(1.0, midLin, stats, { specStrength: 0.13 });
+    expect(peak[0] - midLin[0] * 1.04).toBeCloseTo(0.13, 2);
   });
 });

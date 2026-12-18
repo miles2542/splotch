@@ -15,7 +15,7 @@
 
   let { target, volume, fullShakeKey = 0 }: Props = $props();
 
-  const SWATCH_SPEC_STRENGTH = 0.22;
+  const SWATCH_SPEC_STRENGTH = 0.13;
 
   function hashString(input: string): number {
     let hash = 2166136261;

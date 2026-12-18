@@ -17,6 +17,8 @@ import {
   computeAutoMixHomogenizationStep,
   computeHomogeneityFromRgba,
   computeKnifeOverlayGeometry,
+  computePaintMassFromRgba,
+  computeVolumeAreaBudget,
   DAB_BOUND_MAX,
   DAB_BOUND_MIN,
   DEFAULT_HANDLE_TO_BLADE_OFFSET,
@@ -1062,5 +1064,110 @@ describe('SlabEngine', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('computes longest-axis 50%-mass cut plans and removes ~50% painted area across 3 consecutive tosses', () => {
+    const W = 32;
+    const H = 32;
+
+    const makeRectGrid = (x0: number, x1: number, y0: number, y1: number) => {
+      const buf = new Uint8Array(W * H * 4);
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const idx = (y * W + x) * 4;
+          buf[idx] = 180;
+          buf[idx + 1] = 100;
+          buf[idx + 2] = 90;
+          buf[idx + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    // 1. Wide off-center left puddle: width 12 > height 8 -> vertical cut along X at median (~0.25)
+    const wideLeft = makeRectGrid(2, 14, 12, 20);
+    const wideMass = computePaintMassFromRgba(wideLeft, W, H, { flipY: false })!;
+    expect(wideMass).not.toBeNull();
+    expect(wideMass.cutAxis).toBe(0);
+    expect(wideMass.cutPos).toBeCloseTo(8 / W, 2);
+    // Off-center left -> keeps right half (+1) closer to slab center
+    expect(wideMass.keepSign).toBe(1);
+
+    // 2. Tall vertical puddle: height 14 > width 6 -> horizontal cut along Y at median
+    const tallBuf = makeRectGrid(10, 16, 4, 18);
+    const tallMass = computePaintMassFromRgba(tallBuf, W, H, { flipY: false })!;
+    expect(tallMass.cutAxis).toBe(1);
+    expect(tallMass.cutPos).toBeCloseTo(11 / H, 2);
+
+    // 3. Three consecutive tosses on an off-center puddle each remove ~50% of remaining painted cells
+    const grid = makeRectGrid(2, 18, 6, 22); // 16x16 off-center square (256 cells)
+    let prevCount = 256;
+    const axes: Array<0 | 1> = [];
+    for (let toss = 0; toss < 3; toss++) {
+      const stats = computePaintMassFromRgba(grid, W, H, { flipY: false })!;
+      expect(stats.sampleCount).toBe(prevCount);
+      axes.push(stats.cutAxis);
+
+      // Apply the exact cut to the 32x32 grid
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const coord = stats.cutAxis === 0 ? (x + 0.5) / W : (y + 0.5) / H;
+          const signedKeep = (coord - stats.cutPos) * stats.keepSign;
+          if (signedKeep < 0) {
+            grid[(y * W + x) * 4 + 3] = 0;
+          }
+        }
+      }
+      const nextStats = computePaintMassFromRgba(grid, W, H, { flipY: false })!;
+      const retainedRatio = nextStats.sampleCount / prevCount;
+      expect(retainedRatio).toBeGreaterThanOrEqual(0.42);
+      expect(retainedRatio).toBeLessThanOrEqual(0.58);
+      prevCount = nextStats.sampleCount;
+    }
+    // Longest-axis alternation keeps the remaining puddle compact (X -> Y -> X)
+    expect(axes).toEqual([0, 1, 0]);
+  });
+
+  it('anchors omitted-coordinate dropDab around existing puddle centroid clamped to [0.24, 0.76]', () => {
+    const engine = new SlabEngine();
+    engine.mount(createHeadlessCanvas(), { autoResize: false });
+
+    // Drop an initial dab far to the left-top
+    engine.dropDab([200, 80, 60], 0.26, 0.30);
+    const next = engine.dropDab([40, 120, 210]);
+    // Must land near (0.26, 0.30), not hardcoded (0.5, 0.5)
+    expect(Math.hypot(next.x - 0.26, next.y - 0.30)).toBeLessThan(0.14);
+    expect(Math.hypot(next.x - 0.5, next.y - 0.5)).toBeGreaterThan(0.15);
+
+    // Extreme edge dab clamps centroid anchor inside [0.24, 0.76]
+    engine.clear();
+    engine.dropDab([200, 80, 60], DAB_BOUND_MIN, DAB_BOUND_MIN);
+    const nearEdgeNext = engine.dropDab([40, 120, 210]);
+    expect(nearEdgeNext.x).toBeGreaterThanOrEqual(DAB_BOUND_MIN);
+    expect(nearEdgeNext.y).toBeGreaterThanOrEqual(DAB_BOUND_MIN);
+    expect(nearEdgeNext.x).toBeLessThan(0.42);
+    expect(nearEdgeNext.y).toBeLessThan(0.42);
+  });
+
+  it('scales physical volume area budget sub-linearly with a touchable 0.25-dab floor and tighter heavy-body lighting', () => {
+    const b025 = computeVolumeAreaBudget(0.25);
+    const b100 = computeVolumeAreaBudget(1.0);
+    const b300 = computeVolumeAreaBudget(3.0);
+    const b1000 = computeVolumeAreaBudget(10.0);
+
+    expect(b025).toBeGreaterThanOrEqual(0.08);
+    expect(b025).toBeLessThan(0.12);
+    expect(b100).toBeGreaterThan(b025);
+    expect(b300).toBeGreaterThan(b100);
+    expect(b1000).toBeGreaterThan(b300);
+    expect(b1000).toBeLessThanOrEqual(0.52);
+
+    // Gentle slope stays un-washed (no broad milky velvet sheen), while flat interior stays exact
+    const flat = evaluateNeutralStudioLighting([140, 95, 110], 0, 0, 1, 0);
+    expect(flat).toEqual([140, 95, 110]);
+    const gentleSlope = evaluateNeutralStudioLighting([128, 128, 128], 0.04, -0.04, 1, 0);
+    expect(gentleSlope[0]).toBe(gentleSlope[1]);
+    expect(gentleSlope[1]).toBe(gentleSlope[2]);
+    expect(gentleSlope[0] - 128).toBeLessThanOrEqual(4);
   });
 });

@@ -4,10 +4,12 @@ import type {
   KnifeAnchorPoint,
   KnifeOverlayGeometry,
   KnifeSpriteProjection,
+  PaintMassStats,
   ReadonlyRgbTuple,
   ResolvedBladePose,
   RgbTuple,
   SlabHandedness,
+  TossHalfCutPlan,
 } from './types';
 
 export const DEFAULT_HANDLE_TO_BLADE_OFFSET: HandleToBladeOffset = {
@@ -233,6 +235,157 @@ export function computeHomogeneityFromRgba(
   };
 }
 
+/**
+ * Computes the physical slab coverage budget (fraction of slab area in [0.08, 0.52])
+ * proportional to paint volume, with a comfortable touchable floor around 0.25 dabs.
+ */
+export function computeVolumeAreaBudget(volume: number): number {
+  const effVol = Math.max(0.25, Number.isFinite(volume) ? volume : 0.25);
+  return clamp(0.055 + 0.075 * Math.sqrt(effVol) + 0.016 * effVol, 0.08, 0.52);
+}
+
+/**
+ * Computes painted mass centroid, bounding box, coverage, and exact longest-axis 50%-mass
+ * split coordinate from a low-res RGBA grid (32x32).
+ * Set `flipY: true` for WebGL2 `gl.readPixels` (bottom-to-top rows) and `false` for Canvas2D.
+ */
+export function computePaintMassFromRgba(
+  rgba: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  options?: { minAlpha?: number; flipY?: boolean },
+): PaintMassStats | null {
+  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) return null;
+  const minAlpha = options?.minAlpha ?? 128;
+  const flipY = options?.flipY ?? false;
+
+  const colMass = new Float64Array(width);
+  const rowMass = new Float64Array(height);
+
+  let sampleCount = 0;
+  let totalMass = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let minCol = width;
+  let maxCol = -1;
+  let minRow = height;
+  let maxRow = -1;
+
+  for (let row = 0; row < height; row++) {
+    const topDownRow = flipY ? height - 1 - row : row;
+    const ny = (topDownRow + 0.5) / height;
+    const rowOffset = row * width * 4;
+
+    for (let col = 0; col < width; col++) {
+      const a = rgba[rowOffset + col * 4 + 3];
+      if (a < minAlpha) continue;
+
+      const w = a / 255;
+      const nx = (col + 0.5) / width;
+
+      sampleCount++;
+      totalMass += w;
+      sumX += nx * w;
+      sumY += ny * w;
+      colMass[col] += w;
+      rowMass[topDownRow] += w;
+
+      if (col < minCol) minCol = col;
+      if (col > maxCol) maxCol = col;
+      if (topDownRow < minRow) minRow = topDownRow;
+      if (topDownRow > maxRow) maxRow = topDownRow;
+    }
+  }
+
+  if (sampleCount === 0 || totalMass <= 1e-6) return null;
+
+  const centroidX = clamp(sumX / totalMass, 0, 1);
+  const centroidY = clamp(sumY / totalMass, 0, 1);
+  const minX = minCol / width;
+  const maxX = (maxCol + 1) / width;
+  const minY = minRow / height;
+  const maxY = (maxRow + 1) / height;
+
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  const cutAxis: 0 | 1 = spanX >= spanY ? 0 : 1;
+  const bins = cutAxis === 0 ? colMass : rowMass;
+  const binCount = cutAxis === 0 ? width : height;
+
+  const halfMass = totalMass * 0.5;
+  let acc = 0;
+  let cutPos = cutAxis === 0 ? centroidX : centroidY;
+  for (let i = 0; i < binCount; i++) {
+    const binW = bins[i];
+    if (acc + binW >= halfMass && binW > 0) {
+      const frac = (halfMass - acc) / binW;
+      cutPos = (i + clamp(frac, 0, 1)) / binCount;
+      break;
+    }
+    acc += binW;
+  }
+  cutPos = clamp(cutPos, 0.06, 0.94);
+
+  // Keep the half closer to slab center (0.5); when centered, keep left/top (-1)
+  const keepSign: -1 | 1 = cutPos >= 0.495 ? -1 : 1;
+
+  return {
+    sampleCount,
+    coverage: sampleCount / (width * height),
+    centroidX,
+    centroidY,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    cutAxis,
+    cutPos,
+    keepSign,
+  };
+}
+
+/**
+ * Fallback longest-axis 50%-mass cut plan from logical dabs (used in headless environments
+ * when GPU/Canvas2D pixel readback is unavailable).
+ */
+export function computeTossCutFromDabs(
+  dabs: readonly { x: number; y: number; volume: number; radius: number }[],
+  seed = 0,
+): TossHalfCutPlan {
+  if (dabs.length === 0) {
+    return { axis: 0, pos: 0.5, keepSign: -1, seed };
+  }
+  let minX = 1;
+  let maxX = 0;
+  let minY = 1;
+  let maxY = 0;
+  let totalVol = 0;
+  for (const d of dabs) {
+    const r = Math.max(0.02, d.radius);
+    if (d.x - r < minX) minX = d.x - r;
+    if (d.x + r > maxX) maxX = d.x + r;
+    if (d.y - r < minY) minY = d.y - r;
+    if (d.y + r > maxY) maxY = d.y + r;
+    totalVol += Math.max(1e-4, d.volume);
+  }
+  const axis: 0 | 1 = maxX - minX >= maxY - minY ? 0 : 1;
+  const sorted = [...dabs].sort((a, b) => (axis === 0 ? a.x - b.x : a.y - b.y));
+  const halfVol = totalVol * 0.5;
+  let acc = 0;
+  let pos = 0.5;
+  for (const d of sorted) {
+    const w = Math.max(1e-4, d.volume);
+    acc += w;
+    if (acc >= halfVol) {
+      pos = axis === 0 ? d.x : d.y;
+      break;
+    }
+  }
+  pos = clamp(pos, 0.06, 0.94);
+  const keepSign: -1 | 1 = pos >= 0.495 ? -1 : 1;
+  return { axis, pos, keepSign, seed };
+}
+
 function srgbChannelToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
@@ -253,9 +406,9 @@ export function evaluateNeutralStudioLighting(
   wet = 1,
   rim = 0,
 ): RgbTuple {
-  // Smooth C1 gradient compression prevents razor-sharp high-frequency specular spikes
+  // Smooth C1 gradient compression preserves tactile heavy-body ridges without glassy spikes
   const rawGradLen = Math.hypot(gradX, gradY);
-  const gradCompression = 1 / (1 + rawGradLen * 0.95);
+  const gradCompression = 1 / (1 + rawGradLen * 0.85);
   const gx = gradX * gradCompression;
   const gy = gradY * gradCompression;
 
@@ -279,17 +432,16 @@ export function evaluateNeutralStudioLighting(
 
   const dotNL = nx * lx + ny * ly + nz * lz;
   const slopeDelta = dotNL - lz;
-  const diffuseFactor = clamp(1 + slopeDelta * 0.46, 0.8, 1.18);
+  const diffuseFactor = clamp(1 + slopeDelta * 0.5, 0.76, 1.07);
 
   const slopeMag = Math.hypot(gx, gy);
-  const tGate = clamp((slopeMag - 0.03) / (0.2 - 0.03), 0, 1);
+  const tGate = clamp((slopeMag - 0.06) / (0.24 - 0.06), 0, 1);
   const slopeGate = tGate * tGate * (3 - 2 * tGate);
 
   const dotNH = Math.max(0, nx * hx + ny * hy + nz * hz);
-  const creamySpec = Math.max(0, Math.pow(dotNH, 32) - Math.pow(hz, 32));
-  const velvetSheen = Math.max(0, Math.pow(dotNH, 10) - Math.pow(hz, 10));
+  const crispSpec = Math.max(0, Math.pow(dotNH, 52) - Math.pow(hz, 52));
   const clampedWet = clamp(wet, 0, 1);
-  const spec = (creamySpec * 0.17 + velvetSheen * 0.055) * slopeGate * clampedWet;
+  const spec = crispSpec * 0.115 * slopeGate * clampedWet;
 
   const tRim = clamp((rim - 0.08) / (0.45 - 0.08), 0, 1);
   const rimSmooth = tRim * tRim * (3 - 2 * tRim);

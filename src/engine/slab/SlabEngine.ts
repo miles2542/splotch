@@ -4,6 +4,8 @@ import { Canvas2DSlabRenderer } from './canvas2dRenderer';
 import {
   clamp,
   clampRgb,
+  computeTossCutFromDabs,
+  computeVolumeAreaBudget,
   DEFAULT_HANDLE_TO_BLADE_OFFSET,
   perceptualRgbDistance,
   resolveBladeTipFromHandle,
@@ -14,6 +16,7 @@ import type {
   DabPlacement,
   HandleToBladeOffset,
   KnifeStrokeParams,
+  PaintMassStats,
   ReadonlyRgbTuple,
   ResolvedBladePose,
   RgbTuple,
@@ -26,6 +29,7 @@ import type {
   SwirlChoreographyStyle,
   SwirlMixOptions,
   SwirlReplayFrame,
+  TossHalfCutPlan,
   WebGLCapabilitiesInfo,
 } from './types';
 import { WebGLSlabRenderer } from './webglRenderer';
@@ -149,7 +153,7 @@ export function computeAutoMixHomogenizationStep(prevT: number, currT: number): 
 }
 
 type ActiveAnim =
-  | { kind: 'toss'; startMs: number; durationMs: number }
+  | { kind: 'toss'; startMs: number; durationMs: number; cutPlan: TossHalfCutPlan }
   | { kind: 'finish'; startMs: number; durationMs: number }
   | SwirlAnimState;
 
@@ -206,8 +210,10 @@ export class SlabEngine {
   private lastRmsSpread = 0;
   private lastP98Spread = 0;
   private lastGpuHomogeneity: ColorHomogeneityStats | null = null;
+  private lastPaintMass: PaintMassStats | null = null;
   private lastHomogeneityCheckMs = 0;
   private homogeneityDirty = false;
+  private tossSequence = 0;
 
   private cssWidth = 320;
   private cssHeight = 320;
@@ -416,12 +422,25 @@ export class SlabEngine {
 
     const safeRgb = clampRgb(rgb);
     const seq = this.dabSequence++;
+    const prevVol = this.totalVolume;
+    const isFirst = prevVol <= VOLUME_EPSILON;
 
-    // Deterministic golden-angle cluster around slab center when coords are omitted
+    // Centroid-aware placement: anchor new dollops around the existing painted puddle's centroid
+    // (clamped safely within [0.24, 0.76]) so drops after Toss Half or dragging always land on/next to paint.
+    let anchorX = 0.5;
+    let anchorY = 0.5;
+    if (!isFirst && (normalizedX === undefined || normalizedY === undefined)) {
+      const centroid = this.getPuddleCentroid();
+      anchorX = clamp(centroid.x, 0.24, 0.76);
+      anchorY = clamp(centroid.y, 0.24, 0.76);
+    }
+
     const goldenAngle = seq * 2.399963229728653;
-    const clusterR = seq === 0 ? 0.0 : Math.min(0.20, 0.07 + Math.sqrt(seq) * 0.044);
-    const defaultX = 0.5 + Math.cos(goldenAngle) * clusterR;
-    const defaultY = 0.5 + Math.sin(goldenAngle) * clusterR;
+    const clusterR = isFirst
+      ? 0.0
+      : Math.min(0.11, 0.045 + Math.sqrt(Math.max(1, this.dabs.length)) * 0.022);
+    const defaultX = anchorX + Math.cos(goldenAngle) * clusterR;
+    const defaultY = anchorY + Math.sin(goldenAngle) * clusterR;
 
     const x = clamp(normalizedX ?? defaultX, DAB_BOUND_MIN, DAB_BOUND_MAX);
     const y = clamp(normalizedY ?? defaultY, DAB_BOUND_MIN, DAB_BOUND_MAX);
@@ -438,10 +457,8 @@ export class SlabEngine {
       seed,
     };
 
-    const prevVol = this.totalVolume;
     const existingMean = this.computeWeightedAverageRgb();
     const colorDelta = existingMean ? perceptualRgbDistance(safeRgb, existingMean) : 0;
-    const isFirst = prevVol <= VOLUME_EPSILON;
     const isContrasting = !isFirst && colorDelta > CONTRAST_DAB_THRESHOLD;
 
     this.dabs.push({
@@ -463,8 +480,9 @@ export class SlabEngine {
       this.knifeTipRgb = lerpRgb(this.knifeTipRgb, safeRgb, 0.55);
     }
 
-    // Invalidate stale GPU homogeneity snapshot immediately when a fresh dab lands
+    // Invalidate stale GPU homogeneity & mass snapshots immediately when a fresh dab lands
     this.lastGpuHomogeneity = null;
+    this.lastPaintMass = null;
     this.homogeneityDirty = true;
     this.recomputeBlendState();
 
@@ -622,13 +640,13 @@ export class SlabEngine {
   }
 
   /**
-   * Called on pointerup to flush any queued strokes and run an immediate
-   * low-res homogeneity check (never blocking pointermove).
+   * Called on pointerup to flush any queued strokes, enforce volume-coupled area cohesion,
+   * and run an immediate low-res homogeneity check (never blocking pointermove).
    */
   endStroke(): BlendState {
     this.flushPendingStrokes();
-    if (this.homogeneityDirty && this.renderer?.sampleColorHomogeneity) {
-      this.runHomogeneitySample(this.nowMs());
+    if (this.renderer && this.totalVolume > VOLUME_EPSILON) {
+      this.runSlabStatsSample(this.nowMs(), true);
     }
     this.recomputeBlendState();
     return this.getBlendState();
@@ -652,26 +670,39 @@ export class SlabEngine {
 
     this.finalizePendingAnimations();
 
-    // Compute centroid and span covering all active dabs
-    let sumX = 0;
-    let sumY = 0;
-    let minX = 1;
-    let maxX = 0;
-    let minY = 1;
-    let maxY = 0;
-    for (const dab of this.dabs) {
-      sumX += dab.x;
-      sumY += dab.y;
-      if (dab.x < minX) minX = dab.x;
-      if (dab.x > maxX) maxX = dab.x;
-      if (dab.y < minY) minY = dab.y;
-      if (dab.y > maxY) maxY = dab.y;
+    // Compute centroid and span covering actual painted mass (falling back to logical dabs)
+    const liveMass = this.renderer?.samplePaintMass?.() ?? this.lastPaintMass;
+    let cx = 0.5;
+    let cy = 0.5;
+    let rx = 0.18;
+    let ry = 0.16;
+    if (liveMass && liveMass.sampleCount >= 4) {
+      this.lastPaintMass = liveMass;
+      cx = clamp(liveMass.centroidX, 0.22, 0.78);
+      cy = clamp(liveMass.centroidY, 0.22, 0.78);
+      rx = clamp(Math.max(0.14, (liveMass.maxX - liveMass.minX) * 0.56 + 0.05), 0.14, 0.34);
+      ry = clamp(Math.max(0.13, (liveMass.maxY - liveMass.minY) * 0.56 + 0.05), 0.13, 0.32);
+    } else {
+      let sumX = 0;
+      let sumY = 0;
+      let minX = 1;
+      let maxX = 0;
+      let minY = 1;
+      let maxY = 0;
+      for (const dab of this.dabs) {
+        sumX += dab.x;
+        sumY += dab.y;
+        if (dab.x < minX) minX = dab.x;
+        if (dab.x > maxX) maxX = dab.x;
+        if (dab.y < minY) minY = dab.y;
+        if (dab.y > maxY) maxY = dab.y;
+      }
+      const count = Math.max(1, this.dabs.length);
+      cx = clamp(sumX / count, 0.25, 0.75);
+      cy = clamp(sumY / count, 0.25, 0.75);
+      rx = clamp(Math.max(0.16, (maxX - minX) * 0.72 + 0.09), 0.16, 0.34);
+      ry = clamp(Math.max(0.14, (maxY - minY) * 0.72 + 0.08), 0.14, 0.32);
     }
-    const count = Math.max(1, this.dabs.length);
-    const cx = clamp(sumX / count, 0.25, 0.75);
-    const cy = clamp(sumY / count, 0.25, 0.75);
-    const rx = clamp(Math.max(0.16, (maxX - minX) * 0.72 + 0.09), 0.16, 0.34);
-    const ry = clamp(Math.max(0.14, (maxY - minY) * 0.72 + 0.08), 0.14, 0.32);
 
     const startMs = this.nowMs();
     const safeDuration = Math.max(180, durationMs);
@@ -809,23 +840,46 @@ export class SlabEngine {
     this.flushPendingStrokes();
     this.pushSnapshot();
 
+    const cutSeed = (((++this.tossSequence * 0.61803398875) % 1) + 1) % 1;
+    const liveMass = this.renderer?.samplePaintMass?.() ?? null;
+    const cutPlan: TossHalfCutPlan =
+      liveMass && liveMass.sampleCount >= 4
+        ? {
+            axis: liveMass.cutAxis,
+            pos: liveMass.cutPos,
+            keepSign: liveMass.keepSign,
+            seed: cutSeed,
+          }
+        : computeTossCutFromDabs(this.dabs, cutSeed);
+
     this.totalVolume *= 0.5;
     if (this.totalVolume <= VOLUME_EPSILON) {
       this.clear({ recordSnapshot: false });
       return;
     }
 
+    // Project logical dabs onto the kept half along the dynamic cut axis so centroid & fallback state stay aligned
     for (const dab of this.dabs) {
       dab.volume *= 0.5;
-      if (dab.x > 0.48) {
-        dab.x = clamp(0.5 - (dab.x - 0.5) * 0.65, DAB_BOUND_MIN, 0.46);
+      dab.radius = Math.max(0.055, dab.radius * 0.84);
+      if (cutPlan.axis === 0) {
+        const signed = (dab.x - cutPlan.pos) * cutPlan.keepSign;
+        if (signed < 0) {
+          dab.x = clamp(cutPlan.pos + cutPlan.keepSign * Math.min(0.08, Math.abs(signed) * 0.5), DAB_BOUND_MIN, DAB_BOUND_MAX);
+        }
+      } else {
+        const signed = (dab.y - cutPlan.pos) * cutPlan.keepSign;
+        if (signed < 0) {
+          dab.y = clamp(cutPlan.pos + cutPlan.keepSign * Math.min(0.08, Math.abs(signed) * 0.5), DAB_BOUND_MIN, DAB_BOUND_MAX);
+        }
       }
     }
 
+    this.lastPaintMass = null;
     this.homogeneityDirty = true;
 
     if (!this.renderer || typeof requestAnimationFrame !== 'function') {
-      this.renderer?.applyTossHalf(1, true);
+      this.renderer?.applyTossHalf(1, true, cutPlan);
       this.renderer?.render();
       this.recomputeBlendState();
       return;
@@ -835,6 +889,7 @@ export class SlabEngine {
       kind: 'toss',
       startMs: this.nowMs(),
       durationMs: TOSS_ANIM_MS,
+      cutPlan,
     };
     this.scheduleLoop();
   }
@@ -902,6 +957,7 @@ export class SlabEngine {
     this.lastRmsSpread = 0;
     this.lastP98Spread = 0;
     this.lastGpuHomogeneity = null;
+    this.lastPaintMass = null;
     this.homogeneityDirty = false;
 
     if (options.clearHistory) {
@@ -988,6 +1044,7 @@ export class SlabEngine {
           meanRgb: [...snap.lastGpuHomogeneity.meanRgb],
         }
       : null;
+    this.lastPaintMass = null;
     this.homogeneityDirty = snap.homogeneityDirty;
 
     const rendererSnap = snap.rendererSnapshot;
@@ -1387,13 +1444,66 @@ export class SlabEngine {
     this.dirty = true;
   }
 
-  private runHomogeneitySample(now: number): void {
-    if (!this.renderer?.sampleColorHomogeneity) return;
+  getPuddleCentroid(): { x: number; y: number } {
+    if (this.totalVolume <= VOLUME_EPSILON) {
+      return { x: 0.5, y: 0.5 };
+    }
+    const liveMass = this.renderer?.samplePaintMass?.() ?? this.lastPaintMass;
+    if (liveMass && liveMass.sampleCount >= 4) {
+      this.lastPaintMass = liveMass;
+      return { x: liveMass.centroidX, y: liveMass.centroidY };
+    }
+    let wSum = 0;
+    let sumX = 0;
+    let sumY = 0;
+    for (const dab of this.dabs) {
+      const w = Math.max(1e-4, dab.volume);
+      wSum += w;
+      sumX += dab.x * w;
+      sumY += dab.y * w;
+    }
+    if (wSum <= VOLUME_EPSILON) return { x: 0.5, y: 0.5 };
+    return { x: clamp(sumX / wSum, 0, 1), y: clamp(sumY / wSum, 0, 1) };
+  }
+
+  private runSlabStatsSample(now: number, allowMultiPassTension: boolean): void {
+    if (!this.renderer) return;
     this.lastHomogeneityCheckMs = now;
     this.homogeneityDirty = false;
-    const stats = this.renderer.sampleColorHomogeneity();
-    if (stats && stats.sampleCount >= 4) {
-      this.lastGpuHomogeneity = stats;
+
+    let homogeneity: ColorHomogeneityStats | null = null;
+    let mass: PaintMassStats | null = null;
+
+    if (this.renderer.sampleSlabStats) {
+      const sampled = this.renderer.sampleSlabStats();
+      homogeneity = sampled.homogeneity;
+      mass = sampled.mass;
+    } else {
+      homogeneity = this.renderer.sampleColorHomogeneity?.() ?? null;
+      mass = this.renderer.samplePaintMass?.() ?? null;
+    }
+
+    if (homogeneity && homogeneity.sampleCount >= 4) {
+      this.lastGpuHomogeneity = homogeneity;
+    }
+    if (mass && mass.sampleCount >= 4) {
+      this.lastPaintMass = mass;
+      // Enforce volume-coupled physical area cap via gentle cohesive edge retraction
+      if (this.renderer.applySurfaceTension && this.totalVolume > VOLUME_EPSILON) {
+        const budget = computeVolumeAreaBudget(this.totalVolume);
+        if (mass.coverage > budget * 1.06) {
+          const excessRatio = (mass.coverage - budget) / Math.max(0.02, budget);
+          const passes = allowMultiPassTension ? Math.min(4, Math.max(1, Math.ceil(excessRatio * 2.2))) : 1;
+          const strength = clamp(0.32 + excessRatio * 0.45, 0.32, 0.88);
+          for (let i = 0; i < passes; i++) {
+            this.renderer.applySurfaceTension(strength, mass.centroidX, mass.centroidY);
+          }
+          this.dirty = true;
+          if (allowMultiPassTension) {
+            this.renderer.render();
+          }
+        }
+      }
     }
   }
 
@@ -1506,7 +1616,7 @@ export class SlabEngine {
     if (!this.renderer) return;
 
     if (anim.kind === 'toss') {
-      this.renderer.applyTossHalf(1, true);
+      this.renderer.applyTossHalf(1, true, anim.cutPlan);
     } else if (anim.kind === 'finish') {
       const rgb = this.targetRgb ?? this.computeWeightedAverageRgb();
       if (rgb) this.renderer.applyFinishBlend(rgb, 1.0);
@@ -1639,9 +1749,13 @@ export class SlabEngine {
         const easedT = 1 - Math.pow(1 - rawT, 3);
         if (anim.kind === 'toss') {
           const done = rawT >= 1;
-          this.renderer.applyTossHalf(easedT, done);
-          if (done) this.activeAnim = null;
-          else keepRunning = true;
+          this.renderer.applyTossHalf(easedT, done, anim.cutPlan);
+          if (done) {
+            this.activeAnim = null;
+            this.lastPaintMass = null;
+          } else {
+            keepRunning = true;
+          }
         } else if (anim.kind === 'finish') {
           const done = rawT >= 1;
           const rgb = this.targetRgb ?? this.computeWeightedAverageRgb();
@@ -1657,13 +1771,13 @@ export class SlabEngine {
 
     this.flushPendingStrokes();
 
-    // Throttled 32x32 color-homogeneity probe (at most every 250ms, never inside pointermove)
+    // Throttled 32x32 color-homogeneity & mass-cohesion probe (at most every 250ms, never inside pointermove)
     if (
       this.homogeneityDirty &&
-      this.renderer.sampleColorHomogeneity &&
+      (this.renderer.sampleSlabStats || this.renderer.sampleColorHomogeneity) &&
       now - this.lastHomogeneityCheckMs >= HOMOGENEITY_THROTTLE_MS
     ) {
-      this.runHomogeneitySample(now);
+      this.runSlabStatsSample(now, false);
       this.recomputeBlendState();
     }
 

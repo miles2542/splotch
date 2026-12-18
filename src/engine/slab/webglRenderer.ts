@@ -1,11 +1,14 @@
-import { computeHomogeneityFromRgba } from './slabMath';
+import { computeHomogeneityFromRgba, computePaintMassFromRgba } from './slabMath';
 import type {
   ColorHomogeneityStats,
   DabPlacement,
   KnifeStrokeParams,
+  PaintMassStats,
   ReadonlyRgbTuple,
   SlabRenderer,
   SlabRendererSnapshot,
+  SlabSampleStats,
+  TossHalfCutPlan,
   WebGLCapabilitiesInfo,
 } from './types';
 
@@ -98,26 +101,27 @@ void main() {
     return;
   }
 
-  // Smooth creamy dome with a soft squeezed crown and plump rolled margin
-  float mask = 1.0 - smoothstep(0.84, 1.02, normDist);
+  // Crisp heavy-body acrylic mound with plump rolled margin and strict interior opacity
+  float mask = 1.0 - smoothstep(0.90, 1.0, normDist);
   float domeBase = max(0.0, 1.0 - normDist * normDist);
-  float dome = domeBase > 1e-5 ? pow(domeBase, 0.62) : 0.0;
+  float dome = domeBase > 1e-5 ? pow(domeBase, 0.58) : 0.0;
 
   vec2 peakDir = vec2(cos(uSeed * 6.28318), sin(uSeed * 6.28318));
   vec2 localP = d / r;
   vec2 peakDelta = localP - peakDir * 0.16;
-  float squeezedCrown = 0.22 * exp(-dot(peakDelta, peakDelta) * 5.2);
-  float softFold = 0.05 * (fbm2(localP * 2.2 + vec2(uSeed * 9.1, uSeed * 4.3)) - 0.5) * dome;
-  float rolledRim = 0.075 * exp(-pow((normDist - 0.74) * 4.8, 2.0));
-  float dabHeight = (dome * 0.80 + squeezedCrown + rolledRim + softFold) * mask;
+  float squeezedCrown = 0.25 * exp(-dot(peakDelta, peakDelta) * 5.2);
+  float softFold = 0.06 * (fbm2(localP * 2.4 + vec2(uSeed * 9.1, uSeed * 4.3)) - 0.5) * dome;
+  float rolledRim = 0.09 * exp(-pow((normDist - 0.78) * 5.2, 2.0));
+  float dabHeight = (dome * 0.84 + squeezedCrown + rolledRim + softFold) * mask;
+  float crownRelief = 0.5 + (fbm2(localP * 6.0 + vec2(uSeed * 5.3, uSeed * 8.1)) - 0.5) * 0.18 * dome;
 
-  // Fresh acrylic mound sits thickly atop existing paint while preserving smooth edge blending
-  float blendW = smoothstep(0.04, 0.72, mask);
-  vec3 nextRgb = mix(prevColor.rgb, uColor, prevColor.a < 0.02 ? 1.0 : blendW * 0.96);
+  // Fresh acrylic mound sits thickly atop existing paint while preserving strict opaque body
+  float blendW = smoothstep(0.08, 0.72, mask);
+  vec3 nextRgb = mix(prevColor.rgb, uColor, prevColor.a < 0.05 ? 1.0 : blendW * 0.96);
   float nextAlpha = max(prevColor.a, mask);
 
   float nextH = max(prevHeight.r, dabHeight) + min(prevHeight.r, dabHeight) * 0.24;
-  float nextMicro = mix(prevHeight.g, 0.5, blendW);
+  float nextMicro = mix(prevHeight.g, crownRelief, blendW);
   float nextStir = mix(prevHeight.b, 0.0, blendW * 0.92);
   float nextWet = max(prevHeight.a, mask);
 
@@ -211,23 +215,32 @@ void main() {
     smoothAdvRgb = mix(advColor.rgb, sideAvg, sideW * bladeMask);
   }
 
-  float carry = bladeMask * clamp(0.76 * uPressure, 0.45, 0.90) * step(0.02, advColor.a);
-  // Organic feathered spread when pulling paint outward along the knife edge
-  float pullFeather = smoothstep(0.0, 0.52, bladeMask) * (0.86 + 0.14 * fbm2(vUv * 8.5 + vec2(along * 3.0, perpNorm * 2.0)));
-  float nextAlpha = max(currColor.a, advColor.a * pullFeather * 0.95);
-  vec3 smearedRgb = currColor.a < 0.02
+  // Mass-conserving semi-Lagrangian advection: pushes paint forward in the stroke direction
+  // while cleanly pulling/retracting the trailing edge instead of stretching outward forever.
+  float moveFactor = clamp(segLen / max(0.008, halfW * 0.42), 0.18, 1.0);
+  float carryColor = bladeMask * clamp(0.76 * uPressure, 0.45, 0.90) * step(0.12, advColor.a);
+  float advectAlphaW = bladeMask * clamp(0.56 * uPressure, 0.34, 0.76) * moveFactor;
+  float carriedAlpha = mix(currColor.a, advColor.a, advectAlphaW);
+
+  // Strict cohesive paint-boundary snap: prevents interior semi-transparent 0.15-0.85 wash
+  // where the slab background could bleed through and shift perceived pigment color,
+  // while staying non-erosive across multi-pass swirls (upper area cap handled by surface tension).
+  float snappedAlpha = smoothstep(0.24, 0.44, carriedAlpha);
+  float nextAlpha = mix(currColor.a, snappedAlpha, bladeMask);
+
+  vec3 smearedRgb = currColor.a < 0.12
     ? smoothAdvRgb
-    : mix(currColor.rgb, smoothAdvRgb, carry);
+    : mix(currColor.rgb, smoothAdvRgb, carryColor);
 
   // Organic low-frequency marbling convergence toward analytical Kubelka-Munk target color
-  if (uHasTarget > 0.5 && nextAlpha > 0.02) {
+  if (uHasTarget > 0.5 && nextAlpha > 0.12) {
     float organicMarble = 0.60 + 0.40 * fbm2(vec2(perpNorm * 1.5, along * 4.5));
     float pull = clamp(bladeMask * uPullStrength * (0.20 + 0.80 * uMixProgress) * organicMarble, 0.0, 0.82);
     smearedRgb = mix(smearedRgb, uTargetColor, pull);
   }
 
-  // Creamy impasto heightfield: 8-tap height diffusion eliminates razor-sharp trough walls
-  vec2 hStep = uTexelSize * 1.65;
+  // Heavy-body impasto heightfield: crisp 8-tap relaxation preserves bold oil ridges
+  vec2 hStep = uTexelSize * 1.15;
   float hL  = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x,  0.0),     0.001, 0.999)).r;
   float hR  = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x,  0.0),     0.001, 0.999)).r;
   float hD  = texture(uHeightTex, clamp(sampleUv + vec2( 0.0,     -hStep.y), 0.001, 0.999)).r;
@@ -236,36 +249,41 @@ void main() {
   float hDR = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x, -hStep.y), 0.001, 0.999)).r;
   float hUL = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x,  hStep.y), 0.001, 0.999)).r;
   float hUR = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x,  hStep.y), 0.001, 0.999)).r;
-  float relaxedAdvH = (advHeight.r * 2.0 + (hL + hR + hD + hU) * 1.0 + (hDL + hDR + hUL + hUR) * 0.75) / 9.0;
+  float relaxedAdvH = (advHeight.r * 2.5 + (hL + hR + hD + hU) * 1.0 + (hDL + hDR + hUL + hUR) * 0.625) / 9.0;
 
-  // Local 4-tap relaxation around current texel softens any pre-existing sharp walls in the footprint
   float cL = texture(uHeightTex, clamp(vUv + vec2(-hStep.x, 0.0), 0.001, 0.999)).r;
   float cR = texture(uHeightTex, clamp(vUv + vec2( hStep.x, 0.0), 0.001, 0.999)).r;
   float cD = texture(uHeightTex, clamp(vUv + vec2( 0.0, -hStep.y), 0.001, 0.999)).r;
   float cU = texture(uHeightTex, clamp(vUv + vec2( 0.0,  hStep.y), 0.001, 0.999)).r;
-  float localRelaxH = (currHeight.r * 2.0 + cL + cR + cD + cU) / 6.0;
+  float localRelaxH = (currHeight.r * 2.5 + cL + cR + cD + cU) / 6.5;
 
-  float baseH = mix(currHeight.r, localRelaxH, bladeMask * 0.42);
-  float carvedH = mix(baseH, relaxedAdvH, carry * 0.78);
-  float paintPresence = smoothstep(0.02, 0.24, nextAlpha);
+  float baseH = mix(currHeight.r, localRelaxH, bladeMask * 0.30);
+  float carvedH = mix(baseH, relaxedAdvH, advectAlphaW * 0.84);
+  float paintPresence = smoothstep(0.28, 0.56, nextAlpha);
 
-  // Broad, smooth concave blade pass with gentle buttery undulation
-  float bladeDish = 0.91 + 0.07 * clamp(perpNorm * perpNorm, 0.0, 1.0);
-  float broadWave = sin(perpNorm * 2.0 + fbm2(vUv * 4.2) * 1.8) * 0.024;
-  float targetKnifeH = clamp(carvedH * (bladeDish + broadWave), 0.20, 1.12);
+  // Sculptural heavy-body blade pass: concave sweep + crisp directional steel-edge striations
+  float bladeDish = 0.89 + 0.10 * clamp(perpNorm * perpNorm, 0.0, 1.0);
+  float broadWave = sin(perpNorm * 2.4 + fbm2(vUv * 4.8) * 1.9) * 0.036;
+  float targetKnifeH = clamp(carvedH * (bladeDish + broadWave), 0.24, 1.22);
 
-  // Soft, broad rolled paint berms capped by existing height so repeated drags stay velvety
-  float edgeBerm = exp(-pow((abs(perpNorm) - 0.86) / 0.38, 2.0)) * endFade;
-  float bermHeadroom = clamp(1.08 - carvedH, 0.0, 1.0);
-  float nextH = mix(carvedH, targetKnifeH, bladeMask * 0.38 * paintPresence);
-  nextH += edgeBerm * 0.075 * bermHeadroom * paintPresence;
+  // Bold rolled paint berms along the knife edges for authentic heavy-body thickness
+  float edgeBerm = exp(-pow((abs(perpNorm) - 0.84) / 0.30, 2.0)) * endFade;
+  float bermHeadroom = clamp(1.22 - carvedH, 0.0, 1.0);
+  float nextH = mix(carvedH, targetKnifeH, bladeMask * 0.42 * paintPresence);
+  nextH += edgeBerm * 0.115 * bermHeadroom * paintPresence;
+  nextH *= paintPresence;
 
-  float nextMicro = mix(currHeight.g, 0.5 + 0.08 * broadWave, bladeMask * 0.40 * paintPresence);
-  float nextStir = clamp(max(currHeight.b, advHeight.b * 0.92) + bladeMask * 0.16 * paintPresence, 0.0, 1.0);
-  float nextWet = max(currHeight.a, bladeMask * paintPresence);
+  // Directional knife-blade micro-striations carved into fine-height channel (h.g)
+  float bladeGroove = sin(perpNorm * 13.5 + fbm2(vec2(perpNorm * 3.2, along * 5.2)) * 2.1) * 0.24;
+  float fineGrain = (fbm2(vec2(perpNorm * 11.5, along * 2.4)) - 0.5) * 0.22;
+  float targetMicro = clamp(0.5 + (bladeGroove + fineGrain) * (0.55 + 0.45 * clamp(uSpeed, 0.2, 1.4)), 0.08, 0.92);
+  float advMicro = mix(currHeight.g, advHeight.g, advectAlphaW * 0.7);
+  float nextMicro = mix(0.5, mix(advMicro, targetMicro, bladeMask * 0.58), paintPresence);
+  float nextStir = clamp(max(currHeight.b, advHeight.b * 0.92) + bladeMask * 0.16 * paintPresence, 0.0, 1.0) * paintPresence;
+  float nextWet = max(currHeight.a * paintPresence, bladeMask * paintPresence);
 
   outColor = vec4(smearedRgb, clamp(nextAlpha, 0.0, 1.0));
-  outHeight = vec4(clamp(nextH, 0.0, 1.35), clamp(nextMicro, 0.0, 1.0), nextStir, clamp(nextWet, 0.0, 1.0));
+  outHeight = vec4(clamp(nextH, 0.0, 1.38), clamp(nextMicro, 0.0, 1.0), nextStir, clamp(nextWet, 0.0, 1.0));
 }
 `;
 
@@ -275,6 +293,55 @@ precision highp float;
 in vec2 vUv;
 uniform sampler2D uColorTex;
 uniform sampler2D uHeightTex;
+uniform float uCutAxis;   // 0.0 = vertical cut along X, 1.0 = horizontal cut along Y
+uniform float uCutPos;    // cut coordinate in WebGL UV space [0, 1]
+uniform float uKeepSign;  // -1.0 = keep coord <= uCutPos, +1.0 = keep coord >= uCutPos
+uniform float uCutSeed;
+
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outHeight;
+
+${NOISE_GLSL}
+
+void main() {
+  vec4 c = texture(uColorTex, vUv);
+  vec4 h = texture(uHeightTex, vUv);
+
+  float coord = uCutAxis < 0.5 ? vUv.x : vUv.y;
+  float perpCoord = uCutAxis < 0.5 ? vUv.y : vUv.x;
+  float wobble = (
+    sin(perpCoord * 19.0 + uCutSeed * 6.28318) * 0.55 +
+    (fbm2(vec2(perpCoord * 9.0, uCutSeed * 11.3)) - 0.5) * 0.90
+  ) * 0.006;
+
+  // Positive signedKeep = kept side, negative = discarded side
+  float signedKeep = (coord - (uCutPos + wobble)) * uKeepSign;
+  float keepMask = smoothstep(-0.004, 0.005, signedKeep);
+  if (keepMask <= 0.001) {
+    outColor = vec4(0.0);
+    outHeight = vec4(0.0, 0.5, 0.0, 0.0);
+    return;
+  }
+
+  // Crisp raised impasto edge bead right along the palette knife lift seam
+  float cutBead = exp(-pow((signedKeep - 0.012) / 0.011, 2.0)) * smoothstep(0.12, 0.42, c.a);
+  float nextH = clamp(h.r + cutBead * 0.28, 0.0, 1.4);
+  float nextMicro = clamp(h.g + cutBead * 0.14, 0.0, 1.0);
+
+  outColor = vec4(c.rgb, c.a * keepMask);
+  outHeight = vec4(nextH * keepMask, mix(0.5, nextMicro, keepMask), h.b * keepMask, h.a * keepMask);
+}
+`;
+
+const SURFACE_TENSION_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+uniform sampler2D uColorTex;
+uniform sampler2D uHeightTex;
+uniform vec2 uCentroid;
+uniform vec2 uTexelSize;
+uniform float uStrength;
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outHeight;
@@ -283,20 +350,45 @@ void main() {
   vec4 c = texture(uColorTex, vUv);
   vec4 h = texture(uHeightTex, vUv);
 
-  // Clean vertical blade cut at x = 0.5 removing the right half of the slab
-  float keepMask = 1.0 - smoothstep(0.494, 0.503, vUv.x);
-  if (keepMask <= 0.001) {
+  if (c.a < 0.02) {
     outColor = vec4(0.0);
     outHeight = vec4(0.0, 0.5, 0.0, 0.0);
     return;
   }
 
-  // Crisp raised impasto edge bead right along the knife cut seam
-  float cutBead = exp(-pow((vUv.x - 0.486) / 0.011, 2.0)) * smoothstep(0.05, 0.3, c.a);
-  float nextH = clamp(h.r + cutBead * 0.24, 0.0, 1.4);
+  // Retract only the outermost thin perimeter fringe toward the puddle centroid
+  vec2 stepUv = uTexelSize * (1.8 + 4.2 * clamp(uStrength, 0.0, 1.0));
+  float aL = texture(uColorTex, clamp(vUv + vec2(-stepUv.x, 0.0), 0.001, 0.999)).a;
+  float aR = texture(uColorTex, clamp(vUv + vec2( stepUv.x, 0.0), 0.001, 0.999)).a;
+  float aD = texture(uColorTex, clamp(vUv + vec2(0.0, -stepUv.y), 0.001, 0.999)).a;
+  float aU = texture(uColorTex, clamp(vUv + vec2(0.0,  stepUv.y), 0.001, 0.999)).a;
+  float minNeighA = min(min(aL, aR), min(aD, aU));
 
-  outColor = vec4(c.rgb, c.a * keepMask);
-  outHeight = vec4(nextH * keepMask, mix(0.5, h.g, keepMask), h.b * keepMask, h.a * keepMask);
+  // Interior pixels (fully surrounded by opaque paint) stay 100% untouched and opaque
+  if (minNeighA >= 0.72) {
+    outColor = vec4(c.rgb, 1.0);
+    outHeight = h;
+    return;
+  }
+
+  // Pull outer fringe slightly inward along the radial vector away from centroid
+  vec2 fromCenter = vUv - uCentroid;
+  float distC = length(fromCenter);
+  vec2 outward = distC > 1e-4 ? fromCenter / distC : vec2(1.0, 0.0);
+  vec2 outerUv = clamp(vUv + outward * stepUv, 0.001, 0.999);
+  float outerA = texture(uColorTex, outerUv).a;
+
+  // Perimeter pixel facing empty slab retracts cleanly; inner rim thickens slightly
+  float keepA = smoothstep(0.35, 0.62, mix(c.a, outerA, clamp(uStrength * 0.92, 0.25, 0.95)));
+  if (keepA <= 0.01) {
+    outColor = vec4(0.0);
+    outHeight = vec4(0.0, 0.5, 0.0, 0.0);
+    return;
+  }
+
+  float rimThick = (1.0 - minNeighA) * 0.045 * clamp(uStrength, 0.0, 1.0);
+  outColor = vec4(c.rgb, keepA);
+  outHeight = vec4(clamp(h.r + rimThick, 0.0, 1.38), h.g, h.b, h.a);
 }
 `;
 
@@ -399,8 +491,14 @@ uniform sampler2D uColorTex;
 uniform sampler2D uHeightTex;
 uniform vec2 uTexelSize;
 uniform float uCutProgress; // < 0 when inactive, 0..1 during toss-half sweep
+uniform float uCutAxis;     // 0.0 = vertical (X), 1.0 = horizontal (Y)
+uniform float uCutPos;      // cut coordinate in WebGL UV space [0, 1]
+uniform float uKeepSign;    // -1.0 = keep coord <= uCutPos, +1.0 = keep coord >= uCutPos
+uniform float uCutSeed;
 
 out vec4 fragColor;
+
+${NOISE_GLSL}
 
 vec3 srgbToLinear(vec3 c) {
   vec3 safeC = clamp(c, 0.0, 1.0);
@@ -418,19 +516,20 @@ vec3 linearToSrgb(vec3 c) {
 
 float heightAt(vec2 uv) {
   vec4 h = texture(uHeightTex, uv);
-  return h.r + (h.g - 0.5) * 0.10;
+  return h.r + (h.g - 0.5) * 0.16;
 }
 
 vec4 shadePaintAt(vec2 uv) {
   vec4 c = texture(uColorTex, uv);
   vec4 h = texture(uHeightTex, uv);
-  float alpha = smoothstep(0.02, 0.16, c.a);
+  // Crisp cohesive paint boundary: strict 1.0 opacity inside paint (zero background bleed-through)
+  float alpha = smoothstep(0.38, 0.62, c.a);
   if (alpha <= 0.001) {
     return vec4(0.0);
   }
 
-  // Wider 3x3 Sobel normal reconstruction filters out high-frequency texel spikes
-  vec2 t = uTexelSize * 2.15;
+  // Tighter 3x3 Sobel normal reconstruction for crisp heavy-body oil/acrylic impasto relief
+  vec2 t = uTexelSize * 1.4;
   float tl = heightAt(uv + vec2(-t.x,  t.y));
   float tc = heightAt(uv + vec2( 0.0,  t.y));
   float tr = heightAt(uv + vec2( t.x,  t.y));
@@ -443,10 +542,10 @@ vec4 shadePaintAt(vec2 uv) {
   float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
   float gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);
 
-  // Smooth C1 gradient compression keeps ridges velvety instead of sharp glassy slashes
-  vec2 rawGrad = vec2(gx, gy) * 1.55;
+  // Smooth C1 gradient compression preserves tactile heavy-body ridges without glassy spikes
+  vec2 rawGrad = vec2(gx, gy) * 1.85;
   float rawGradLen = length(rawGrad);
-  vec2 grad = rawGrad / (1.0 + rawGradLen * 0.95);
+  vec2 grad = rawGrad / (1.0 + rawGradLen * 0.85);
   vec3 N = normalize(vec3(-grad.x, -grad.y, 1.0));
 
   // STRICTLY NEUTRAL STUDIO LIGHTING (achromatic white key light, zero hue/chroma shift):
@@ -456,16 +555,16 @@ vec4 shadePaintAt(vec2 uv) {
   const vec3 H = normalize(L + V);
 
   float slopeDelta = dot(N, L) - L.z;
-  float diffuseFactor = clamp(1.0 + slopeDelta * 0.46, 0.80, 1.18);
+  float diffuseFactor = clamp(1.0 + slopeDelta * 0.50, 0.76, 1.07);
 
+  // Crisp, tight heavy-body specular catchlights gated strictly to sharp ridge crests
   float slopeMag = length(grad);
-  float slopeGate = smoothstep(0.03, 0.20, slopeMag);
+  float slopeGate = smoothstep(0.06, 0.24, slopeMag);
   float ndh = max(dot(N, H), 1e-5);
   float hz = max(H.z, 1e-5);
-  float creamySpec = max(0.0, pow(ndh, 32.0) - pow(hz, 32.0));
-  float velvetSheen = max(0.0, pow(ndh, 10.0) - pow(hz, 10.0));
+  float crispSpec = max(0.0, pow(ndh, 52.0) - pow(hz, 52.0));
   float wet = clamp(h.a, 0.0, 1.0);
-  float spec = (creamySpec * 0.17 + velvetSheen * 0.055) * slopeGate * wet;
+  float spec = crispSpec * 0.115 * slopeGate * wet;
 
   // Subtle perimeter ambient occlusion along thick paint edges (identically 1.0 on flat interior)
   float avgAlpha = (
@@ -491,7 +590,16 @@ void main() {
     float p = clamp(uCutProgress, 0.0, 1.0);
     float slide = p * 0.55;
 
-    if (vUv.x < 0.5) {
+    float coord = uCutAxis < 0.5 ? vUv.x : vUv.y;
+    float perpCoord = uCutAxis < 0.5 ? vUv.y : vUv.x;
+    float wobble = (
+      sin(perpCoord * 19.0 + uCutSeed * 6.28318) * 0.55 +
+      (fbm2(vec2(perpCoord * 9.0, uCutSeed * 11.3)) - 0.5) * 0.90
+    ) * 0.006;
+    float cutLine = uCutPos + wobble;
+    float signedKeep = (coord - cutLine) * uKeepSign;
+
+    if (signedKeep >= 0.0) {
       vec4 paint = shadePaintAt(vUv);
       float shadowH = texture(uHeightTex, clamp(vUv + vec2(-0.005, 0.006), 0.0, 1.0)).r;
       float contactShadow = (1.0 - paint.a) * smoothstep(0.06, 0.55, shadowH) * 0.11;
@@ -504,18 +612,32 @@ void main() {
       return;
     }
 
-    vec2 shiftedUv = vec2(vUv.x - slide, vUv.y - slide * 0.08);
+    // Discarded half slides outward along -uKeepSign on uCutAxis with slight natural lift
+    vec2 discardDir = uCutAxis < 0.5 ? vec2(-uKeepSign, 0.08) : vec2(0.08, -uKeepSign);
+    vec2 shiftedUv = vUv - discardDir * slide;
+    float shiftedCoord = uCutAxis < 0.5 ? shiftedUv.x : shiftedUv.y;
+    float shiftedPerp = uCutAxis < 0.5 ? shiftedUv.y : shiftedUv.x;
+    float shiftedWobble = (
+      sin(shiftedPerp * 19.0 + uCutSeed * 6.28318) * 0.55 +
+      (fbm2(vec2(shiftedPerp * 9.0, uCutSeed * 11.3)) - 0.5) * 0.90
+    ) * 0.006;
+    float shiftedSignedKeep = (shiftedCoord - (uCutPos + shiftedWobble)) * uKeepSign;
+
     vec3 premulRgb = vec3(0.0);
     float outA = 0.0;
-    if (shiftedUv.x >= 0.5 && shiftedUv.x <= 1.0 && shiftedUv.y >= 0.0 && shiftedUv.y <= 1.0) {
+    if (
+      shiftedSignedKeep < 0.0 &&
+      shiftedUv.x >= 0.0 && shiftedUv.x <= 1.0 &&
+      shiftedUv.y >= 0.0 && shiftedUv.y <= 1.0
+    ) {
       vec4 paint = shadePaintAt(shiftedUv);
       float fade = max(0.0, 1.0 - p * 1.15);
       outA = paint.a * fade;
       premulRgb = paint.rgb * outA;
     }
 
-    float bladeX = 0.5 + slide * 0.92;
-    float bladeLine = exp(-pow((vUv.x - bladeX) / 0.006, 2.0)) * (1.0 - p);
+    float bladePos = uCutPos - uKeepSign * slide * 0.92;
+    float bladeLine = exp(-pow((coord - bladePos) / 0.006, 2.0)) * (1.0 - p);
     float bladeA = bladeLine * 0.45;
     vec3 finalRgb = premulRgb * (1.0 - bladeA) + vec3(0.95) * bladeA;
     float finalA = clamp(outA + bladeA * (1.0 - outA), 0.0, 1.0);
@@ -577,6 +699,18 @@ interface StrokeUniforms {
 interface TossUniforms {
   colorTex: WebGLUniformLocation | null;
   heightTex: WebGLUniformLocation | null;
+  cutAxis: WebGLUniformLocation | null;
+  cutPos: WebGLUniformLocation | null;
+  keepSign: WebGLUniformLocation | null;
+  cutSeed: WebGLUniformLocation | null;
+}
+
+interface SurfaceTensionUniforms {
+  colorTex: WebGLUniformLocation | null;
+  heightTex: WebGLUniformLocation | null;
+  centroid: WebGLUniformLocation | null;
+  texelSize: WebGLUniformLocation | null;
+  strength: WebGLUniformLocation | null;
 }
 
 interface FinishUniforms {
@@ -603,6 +737,10 @@ interface DisplayUniforms {
   heightTex: WebGLUniformLocation | null;
   texelSize: WebGLUniformLocation | null;
   cutProgress: WebGLUniformLocation | null;
+  cutAxis: WebGLUniformLocation | null;
+  cutPos: WebGLUniformLocation | null;
+  keepSign: WebGLUniformLocation | null;
+  cutSeed: WebGLUniformLocation | null;
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
@@ -687,6 +825,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private dabProg: WebGLProgram | null = null;
   private strokeProg: WebGLProgram | null = null;
   private tossCommitProg: WebGLProgram | null = null;
+  private surfaceTensionProg: WebGLProgram | null = null;
   private finishProg: WebGLProgram | null = null;
   private downsampleProg: WebGLProgram | null = null;
   private copyProg: WebGLProgram | null = null;
@@ -695,6 +834,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private dabLoc: DabUniforms | null = null;
   private strokeLoc: StrokeUniforms | null = null;
   private tossLoc: TossUniforms | null = null;
+  private surfaceTensionLoc: SurfaceTensionUniforms | null = null;
   private finishLoc: FinishUniforms | null = null;
   private downsampleLoc: DownsampleUniforms | null = null;
   private copyLoc: CopyUniforms | null = null;
@@ -714,6 +854,10 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private canvasW = 300;
   private canvasH = 300;
   private activeCutProgress = -1;
+  private activeCutGlAxis = 0;
+  private activeCutGlPos = 0.5;
+  private activeCutGlKeepSign = -1;
+  private activeCutSeed = 0;
   private isEmptyFlag = true;
   private contextLost = false;
   private destroyed = false;
@@ -823,6 +967,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.dabProg = linkProgram(gl, FULLSCREEN_VERT, DAB_FRAG);
     this.strokeProg = linkProgram(gl, FULLSCREEN_VERT, STROKE_FRAG);
     this.tossCommitProg = linkProgram(gl, FULLSCREEN_VERT, TOSS_HALF_COMMIT_FRAG);
+    this.surfaceTensionProg = linkProgram(gl, FULLSCREEN_VERT, SURFACE_TENSION_FRAG);
     this.finishProg = linkProgram(gl, FULLSCREEN_VERT, FINISH_BLEND_FRAG);
     this.downsampleProg = linkProgram(gl, FULLSCREEN_VERT, DOWNSAMPLE_FRAG);
     this.copyProg = linkProgram(gl, FULLSCREEN_VERT, COPY_FRAG);
@@ -857,6 +1002,18 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.tossLoc = {
       colorTex: gl.getUniformLocation(this.tossCommitProg, 'uColorTex'),
       heightTex: gl.getUniformLocation(this.tossCommitProg, 'uHeightTex'),
+      cutAxis: gl.getUniformLocation(this.tossCommitProg, 'uCutAxis'),
+      cutPos: gl.getUniformLocation(this.tossCommitProg, 'uCutPos'),
+      keepSign: gl.getUniformLocation(this.tossCommitProg, 'uKeepSign'),
+      cutSeed: gl.getUniformLocation(this.tossCommitProg, 'uCutSeed'),
+    };
+
+    this.surfaceTensionLoc = {
+      colorTex: gl.getUniformLocation(this.surfaceTensionProg, 'uColorTex'),
+      heightTex: gl.getUniformLocation(this.surfaceTensionProg, 'uHeightTex'),
+      centroid: gl.getUniformLocation(this.surfaceTensionProg, 'uCentroid'),
+      texelSize: gl.getUniformLocation(this.surfaceTensionProg, 'uTexelSize'),
+      strength: gl.getUniformLocation(this.surfaceTensionProg, 'uStrength'),
     };
 
     this.finishLoc = {
@@ -883,6 +1040,10 @@ export class WebGLSlabRenderer implements SlabRenderer {
       heightTex: gl.getUniformLocation(this.displayProg, 'uHeightTex'),
       texelSize: gl.getUniformLocation(this.displayProg, 'uTexelSize'),
       cutProgress: gl.getUniformLocation(this.displayProg, 'uCutProgress'),
+      cutAxis: gl.getUniformLocation(this.displayProg, 'uCutAxis'),
+      cutPos: gl.getUniformLocation(this.displayProg, 'uCutPos'),
+      keepSign: gl.getUniformLocation(this.displayProg, 'uKeepSign'),
+      cutSeed: gl.getUniformLocation(this.displayProg, 'uCutSeed'),
     };
 
     // Allocate tiny 32x32 RGBA8 FBO once for throttled homogeneity checks
@@ -1213,18 +1374,54 @@ export class WebGLSlabRenderer implements SlabRenderer {
     });
   }
 
-  applyTossHalf(cutProgress: number, commit: boolean): void {
+  applyTossHalf(cutProgress: number, commit: boolean, cutPlan?: TossHalfCutPlan): void {
     const clamped = Math.max(0, Math.min(1, cutProgress));
+    const axis = cutPlan?.axis ?? 0;
+    const topDownPos = Math.max(0.06, Math.min(0.94, cutPlan?.pos ?? 0.5));
+    const topDownKeepSign = cutPlan?.keepSign ?? -1;
+    // Map top-down slab coordinates into WebGL bottom-up UV space
+    const glAxis = axis === 1 ? 1.0 : 0.0;
+    const glPos = axis === 1 ? 1.0 - topDownPos : topDownPos;
+    const glKeepSign = axis === 1 ? -topDownKeepSign : topDownKeepSign;
+    const seed = cutPlan?.seed ?? 0;
+
+    this.activeCutGlAxis = glAxis;
+    this.activeCutGlPos = glPos;
+    this.activeCutGlKeepSign = glKeepSign;
+    this.activeCutSeed = seed;
     this.activeCutProgress = commit ? -1 : clamped;
 
     if (commit && this.tossLoc) {
+      const loc = this.tossLoc;
       this.runSimPass(
         this.tossCommitProg,
-        this.tossLoc.colorTex,
-        this.tossLoc.heightTex,
-        () => {},
+        loc.colorTex,
+        loc.heightTex,
+        (gl) => {
+          gl.uniform1f(loc.cutAxis, glAxis);
+          gl.uniform1f(loc.cutPos, glPos);
+          gl.uniform1f(loc.keepSign, glKeepSign);
+          gl.uniform1f(loc.cutSeed, seed);
+        },
       );
     }
+  }
+
+  applySurfaceTension(strength: number, centroidX: number, centroidY: number): void {
+    const loc = this.surfaceTensionLoc;
+    if (!loc || !this.buffers) return;
+    const safeStrength = Math.max(0, Math.min(1, strength));
+    if (safeStrength <= 0.001) return;
+    const texelX = 1 / this.buffers.width;
+    const texelY = 1 / this.buffers.height;
+    const glCy = 1 - Math.max(0, Math.min(1, centroidY));
+    const glCx = Math.max(0, Math.min(1, centroidX));
+
+    this.runSimPass(this.surfaceTensionProg, loc.colorTex, loc.heightTex, (gl) => {
+      gl.uniform2f(loc.centroid, glCx, glCy);
+      gl.uniform2f(loc.texelSize, texelX, texelY);
+      gl.uniform1f(loc.strength, safeStrength);
+    });
   }
 
   applyFinishBlend(
@@ -1248,7 +1445,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     });
   }
 
-  sampleColorHomogeneity(): ColorHomogeneityStats | null {
+  private readDownsamplePixels(): Uint8Array | null {
     if (
       !this.downsampleFbo ||
       !this.downsampleProg ||
@@ -1288,8 +1485,38 @@ export class WebGLSlabRenderer implements SlabRenderer {
       this.downsamplePixels,
     );
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return this.downsamplePixels;
+  }
 
-    return computeHomogeneityFromRgba(this.downsamplePixels, 160);
+  sampleColorHomogeneity(): ColorHomogeneityStats | null {
+    const pixels = this.readDownsamplePixels();
+    if (!pixels) return null;
+    return computeHomogeneityFromRgba(pixels, 160);
+  }
+
+  samplePaintMass(): PaintMassStats | null {
+    const pixels = this.readDownsamplePixels();
+    if (!pixels) return null;
+    return computePaintMassFromRgba(
+      pixels,
+      HOMOGENEITY_SAMPLE_SIZE,
+      HOMOGENEITY_SAMPLE_SIZE,
+      { minAlpha: 112, flipY: true },
+    );
+  }
+
+  sampleSlabStats(): SlabSampleStats {
+    const pixels = this.readDownsamplePixels();
+    if (!pixels) return { homogeneity: null, mass: null };
+    return {
+      homogeneity: computeHomogeneityFromRgba(pixels, 160),
+      mass: computePaintMassFromRgba(
+        pixels,
+        HOMOGENEITY_SAMPLE_SIZE,
+        HOMOGENEITY_SAMPLE_SIZE,
+        { minAlpha: 112, flipY: true },
+      ),
+    };
   }
 
   captureSnapshot(): SlabRendererSnapshot | null {
@@ -1445,6 +1672,10 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
     gl.uniform2f(loc.texelSize, 1 / this.buffers.width, 1 / this.buffers.height);
     gl.uniform1f(loc.cutProgress, this.activeCutProgress);
+    gl.uniform1f(loc.cutAxis, this.activeCutGlAxis);
+    gl.uniform1f(loc.cutPos, this.activeCutGlPos);
+    gl.uniform1f(loc.keepSign, this.activeCutGlKeepSign);
+    gl.uniform1f(loc.cutSeed, this.activeCutSeed);
 
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1468,6 +1699,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     if (this.dabProg) gl.deleteProgram(this.dabProg);
     if (this.strokeProg) gl.deleteProgram(this.strokeProg);
     if (this.tossCommitProg) gl.deleteProgram(this.tossCommitProg);
+    if (this.surfaceTensionProg) gl.deleteProgram(this.surfaceTensionProg);
     if (this.finishProg) gl.deleteProgram(this.finishProg);
     if (this.downsampleProg) gl.deleteProgram(this.downsampleProg);
     if (this.copyProg) gl.deleteProgram(this.copyProg);
@@ -1480,6 +1712,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.dabProg = null;
     this.strokeProg = null;
     this.tossCommitProg = null;
+    this.surfaceTensionProg = null;
     this.finishProg = null;
     this.downsampleProg = null;
     this.copyProg = null;
@@ -1487,6 +1720,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.dabLoc = null;
     this.strokeLoc = null;
     this.tossLoc = null;
+    this.surfaceTensionLoc = null;
     this.finishLoc = null;
     this.downsampleLoc = null;
     this.copyLoc = null;

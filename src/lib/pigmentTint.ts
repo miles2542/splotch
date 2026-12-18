@@ -32,6 +32,8 @@ interface LoadedSpriteData {
 
 const HISTOGRAM_BINS = 1024;
 const DEFAULT_SPEC_STRENGTH = 0.32;
+export const TARGET_SWATCH_SHADOW_FLOOR = 0.68;
+export const TARGET_SWATCH_DARK_SHADOW_FLOOR = 0.72;
 
 const spriteDataCache = new Map<string, Promise<LoadedSpriteData>>();
 const tintedDataUrlCache = new Map<string, string>();
@@ -138,9 +140,12 @@ export function tintSpritePixelLinear(
   const specStrength = options?.specStrength ?? DEFAULT_SPEC_STRENGTH;
   const targetY = 0.2126 * targetLin[0] + 0.7152 * targetLin[1] + 0.0722 * targetLin[2];
 
-  // Gentler shadow floor for very dark pigments (e.g. Mars Black) so impasto ridges stay sculptural
+  // Heavy-body satin-impasto shadow floor aligned with Mixing Slab lighting parity (~0.68..1.04)
+  // so photographic creases stay tactile without plunging far darker than true target value.
   const darkBlend = smoothstep(0.01, 0.22, targetY);
-  const shadowFloor = 0.5 + (0.36 - 0.5) * darkBlend;
+  const shadowFloor =
+    TARGET_SWATCH_DARK_SHADOW_FLOOR +
+    (TARGET_SWATCH_SHADOW_FLOOR - TARGET_SWATCH_DARK_SHADOW_FLOOR) * darkBlend;
 
   const shade = clamp(lum / Math.max(0.05, stats.medianLum), shadowFloor, 1.04);
   const spec = smoothstep(stats.specLum, Math.min(1.0, Math.max(stats.specLum + 0.04, stats.maxLum)), lum);

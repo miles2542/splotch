@@ -85,6 +85,42 @@ export interface ColorHomogeneityStats {
   readonly maxSpread: number;
 }
 
+export interface PaintMassStats {
+  readonly sampleCount: number;
+  /** Fraction of the low-res sample grid occupied by opaque paint (0..1). */
+  readonly coverage: number;
+  /** Painted mass centroid in top-down normalized slab coordinates [0, 1]. */
+  readonly centroidX: number;
+  readonly centroidY: number;
+  /** Painted bounding box in top-down normalized slab coordinates [0, 1]. */
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  /** Optimal longest-axis 50%-mass cut axis: 0 = vertical (X), 1 = horizontal (Y). */
+  readonly cutAxis: 0 | 1;
+  /** 50%-mass median coordinate along cutAxis in top-down [0, 1]. */
+  readonly cutPos: number;
+  /** -1 keeps coordinates <= cutPos (left/top); +1 keeps coordinates >= cutPos (right/bottom). */
+  readonly keepSign: -1 | 1;
+}
+
+export interface TossHalfCutPlan {
+  /** 0 = vertical cut along X (left/right), 1 = horizontal cut along Y (top/bottom). */
+  readonly axis: 0 | 1;
+  /** Cut coordinate in top-down normalized slab coordinates [0, 1]. */
+  readonly pos: number;
+  /** -1 keeps coordinates <= pos (left/top); +1 keeps coordinates >= pos (right/bottom). */
+  readonly keepSign: -1 | 1;
+  /** Deterministic seed for subtle organic blade-ridge edge wobble. */
+  readonly seed?: number;
+}
+
+export interface SlabSampleStats {
+  readonly homogeneity: ColorHomogeneityStats | null;
+  readonly mass: PaintMassStats | null;
+}
+
 export interface BlendState {
   readonly blendProgress: number;
   readonly isBlended: boolean;
@@ -166,10 +202,14 @@ export interface SlabRenderer {
   dropDab(dab: DabPlacement): void;
   strokeKnife(params: KnifeStrokeParams): void;
   /**
-   * Renders a half-slab scoop/cut frame.
+   * Renders a half-slab scoop/cut frame along the dynamic longest-axis 50%-mass cut plan.
    * `cutProgress` advances 0 -> 1 across the animation; `commit` true finalizes the cut into the sim buffer.
    */
-  applyTossHalf(cutProgress: number, commit: boolean): void;
+  applyTossHalf(cutProgress: number, commit: boolean, cutPlan?: TossHalfCutPlan): void;
+  /**
+   * Gentle cohesive surface-tension edge retraction when painted area exceeds the physical volume budget.
+   */
+  applySurfaceTension?(strength: number, centroidX: number, centroidY: number): void;
   /**
    * Smoothly homogenizes paint color toward `targetRgb` and optionally softens sharp knife spikes.
    * `blendStep` is in [0, 1]; `heightSmooth` (defaults to `blendStep`, pass `0` to preserve impasto ridges) is in [0, 1].
@@ -180,6 +220,14 @@ export interface SlabRenderer {
    * Must NEVER be invoked on every pointermove; call only on pointerup or throttled rAF.
    */
   sampleColorHomogeneity?(): ColorHomogeneityStats | null;
+  /**
+   * Fast low-resolution (32x32) painted mass distribution & longest-axis 50%-mass cut probe.
+   */
+  samplePaintMass?(): PaintMassStats | null;
+  /**
+   * Combined single-readback 32x32 probe returning both color homogeneity and paint mass stats.
+   */
+  sampleSlabStats?(): SlabSampleStats;
   /** Captures an immutable snapshot of the current painted slab buffers for instant undo. */
   captureSnapshot?(): SlabRendererSnapshot | null;
   /** Restores a previously captured slab buffer snapshot. Returns true on success. */

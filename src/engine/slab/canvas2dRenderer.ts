@@ -1,11 +1,14 @@
-import { computeHomogeneityFromRgba } from './slabMath';
+import { computeHomogeneityFromRgba, computePaintMassFromRgba } from './slabMath';
 import type {
   ColorHomogeneityStats,
   DabPlacement,
   KnifeStrokeParams,
+  PaintMassStats,
   ReadonlyRgbTuple,
   SlabRenderer,
   SlabRendererSnapshot,
+  SlabSampleStats,
+  TossHalfCutPlan,
 } from './types';
 
 interface Canvas2DSnapshot extends SlabRendererSnapshot {
@@ -46,6 +49,7 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
   private dpr = 1;
   private surfaceRgb: [number, number, number] = [239, 236, 230];
   private activeCutProgress: number | null = null;
+  private activeCutPlan: TossHalfCutPlan = { axis: 0, pos: 0.5, keepSign: -1 };
 
   constructor(canvas: HTMLCanvasElement, initialSurfaceRgb: ReadonlyRgbTuple) {
     const ctx =
@@ -227,13 +231,28 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     target.restore();
   }
 
-  applyTossHalf(cutProgress: number, commit: boolean): void {
+  applyTossHalf(cutProgress: number, commit: boolean, cutPlan?: TossHalfCutPlan): void {
     const p = Math.max(0, Math.min(1, cutProgress));
+    const plan: TossHalfCutPlan = cutPlan ?? { axis: 0, pos: 0.5, keepSign: -1 };
+    this.activeCutPlan = plan;
     this.activeCutProgress = commit ? null : p;
 
     if (commit && this.paintCtx) {
-      const cutX = Math.floor(this.width * 0.5);
-      this.paintCtx.clearRect(cutX, 0, this.width - cutX, this.height);
+      if (plan.axis === 0) {
+        const cutX = Math.floor(this.width * Math.max(0.06, Math.min(0.94, plan.pos)));
+        if (plan.keepSign < 0) {
+          this.paintCtx.clearRect(cutX, 0, this.width - cutX, this.height);
+        } else {
+          this.paintCtx.clearRect(0, 0, cutX, this.height);
+        }
+      } else {
+        const cutY = Math.floor(this.height * Math.max(0.06, Math.min(0.94, plan.pos)));
+        if (plan.keepSign < 0) {
+          this.paintCtx.clearRect(0, cutY, this.width, this.height - cutY);
+        } else {
+          this.paintCtx.clearRect(0, 0, this.width, cutY);
+        }
+      }
     }
   }
 
@@ -248,14 +267,34 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     this.paintCtx.restore();
   }
 
-  sampleColorHomogeneity(): ColorHomogeneityStats | null {
+  private readSampleData(): Uint8ClampedArray | null {
     if (!this.paintCanvas || !this.sampleCanvas || !this.sampleCtx) return null;
     if (typeof this.sampleCtx.getImageData !== 'function') return null;
 
     this.sampleCtx.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
     this.sampleCtx.drawImage(this.paintCanvas, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-    const img = this.sampleCtx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-    return computeHomogeneityFromRgba(img.data, 160);
+    return this.sampleCtx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data;
+  }
+
+  sampleColorHomogeneity(): ColorHomogeneityStats | null {
+    const data = this.readSampleData();
+    if (!data) return null;
+    return computeHomogeneityFromRgba(data, 160);
+  }
+
+  samplePaintMass(): PaintMassStats | null {
+    const data = this.readSampleData();
+    if (!data) return null;
+    return computePaintMassFromRgba(data, SAMPLE_SIZE, SAMPLE_SIZE, { minAlpha: 112, flipY: false });
+  }
+
+  sampleSlabStats(): SlabSampleStats {
+    const data = this.readSampleData();
+    if (!data) return { homogeneity: null, mass: null };
+    return {
+      homogeneity: computeHomogeneityFromRgba(data, 160),
+      mass: computePaintMassFromRgba(data, SAMPLE_SIZE, SAMPLE_SIZE, { minAlpha: 112, flipY: false }),
+    };
   }
 
   captureSnapshot(): SlabRendererSnapshot | null {
@@ -311,23 +350,65 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     if (!this.paintCanvas) return;
 
     if (this.activeCutProgress !== null) {
-      const cutX = Math.floor(this.width * 0.5);
-      const slideOffset = this.activeCutProgress * this.width * 0.55;
+      const plan = this.activeCutPlan;
+      const clampedPos = Math.max(0.06, Math.min(0.94, plan.pos));
+      const fade = Math.max(0, 1 - this.activeCutProgress * 1.15);
 
-      this.ctx.save();
-      this.ctx.beginPath();
-      this.ctx.rect(0, 0, cutX, this.height);
-      this.ctx.clip();
-      this.ctx.drawImage(this.paintCanvas, 0, 0);
-      this.ctx.restore();
+      if (plan.axis === 0) {
+        const cutX = Math.floor(this.width * clampedPos);
+        const discardSign = -plan.keepSign;
+        const slideOffset = this.activeCutProgress * this.width * 0.55 * discardSign;
 
-      this.ctx.save();
-      this.ctx.globalAlpha = Math.max(0, 1 - this.activeCutProgress * 1.15);
-      this.ctx.beginPath();
-      this.ctx.rect(cutX + slideOffset, 0, this.width - cutX, this.height);
-      this.ctx.clip();
-      this.ctx.drawImage(this.paintCanvas, slideOffset, -slideOffset * 0.08);
-      this.ctx.restore();
+        this.ctx.save();
+        this.ctx.beginPath();
+        if (plan.keepSign < 0) {
+          this.ctx.rect(0, 0, cutX, this.height);
+        } else {
+          this.ctx.rect(cutX, 0, this.width - cutX, this.height);
+        }
+        this.ctx.clip();
+        this.ctx.drawImage(this.paintCanvas, 0, 0);
+        this.ctx.restore();
+
+        this.ctx.save();
+        this.ctx.globalAlpha = fade;
+        this.ctx.beginPath();
+        if (plan.keepSign < 0) {
+          this.ctx.rect(cutX + slideOffset, 0, this.width - cutX, this.height);
+        } else {
+          this.ctx.rect(slideOffset, 0, cutX, this.height);
+        }
+        this.ctx.clip();
+        this.ctx.drawImage(this.paintCanvas, slideOffset, -Math.abs(slideOffset) * 0.08);
+        this.ctx.restore();
+      } else {
+        const cutY = Math.floor(this.height * clampedPos);
+        const discardSign = -plan.keepSign;
+        const slideOffset = this.activeCutProgress * this.height * 0.55 * discardSign;
+
+        this.ctx.save();
+        this.ctx.beginPath();
+        if (plan.keepSign < 0) {
+          this.ctx.rect(0, 0, this.width, cutY);
+        } else {
+          this.ctx.rect(0, cutY, this.width, this.height - cutY);
+        }
+        this.ctx.clip();
+        this.ctx.drawImage(this.paintCanvas, 0, 0);
+        this.ctx.restore();
+
+        this.ctx.save();
+        this.ctx.globalAlpha = fade;
+        this.ctx.beginPath();
+        if (plan.keepSign < 0) {
+          this.ctx.rect(0, cutY + slideOffset, this.width, this.height - cutY);
+        } else {
+          this.ctx.rect(0, slideOffset, this.width, cutY);
+        }
+        this.ctx.clip();
+        this.ctx.drawImage(this.paintCanvas, Math.abs(slideOffset) * 0.08, slideOffset);
+        this.ctx.restore();
+      }
     } else {
       this.ctx.drawImage(this.paintCanvas, 0, 0);
     }
