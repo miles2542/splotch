@@ -20,7 +20,7 @@ interface WebGLSnapshot extends SlabRendererSnapshot {
   heightTex: WebGLTexture | null;
 }
 
-const HOMOGENEITY_SAMPLE_SIZE = 32;
+const HOMOGENEITY_SAMPLE_SIZE = 64;
 const CLEAR_COLOR_ZERO = new Float32Array([0, 0, 0, 0]);
 const CLEAR_HEIGHT_NEUTRAL = new Float32Array([0, 0.5, 0, 0]);
 
@@ -147,6 +147,8 @@ uniform float uMixProgress;
 uniform float uAspect;
 uniform float uPressure;
 uniform vec2 uTexelSize;
+uniform float uKnifeLoad;
+uniform vec3 uKnifeLoadColor;
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outHeight;
@@ -156,46 +158,37 @@ ${NOISE_GLSL}
 void main() {
   vec4 currColor = texture(uColorTex, vUv);
   vec4 currHeight = texture(uHeightTex, vUv);
-
   vec2 seg = uP1 - uP0;
   vec2 segAspect = vec2(seg.x * uAspect, seg.y);
   float segLen = length(segAspect);
-  if (segLen < 1e-5) {
-    outColor = currColor;
-    outHeight = currHeight;
-    return;
-  }
+  if (segLen < 1e-5) { outColor = currColor; outHeight = currHeight; return; }
 
   vec2 dirAspect = segAspect / segLen;
   vec2 perpAspect = vec2(-dirAspect.y, dirAspect.x);
-
-  vec2 rel = vUv - uP0;
-  vec2 relAspect = vec2(rel.x * uAspect, rel.y);
+  vec2 relAspect = vec2((vUv.x - uP0.x) * uAspect, vUv.y - uP0.y);
 
   float along = dot(relAspect, dirAspect);
   float clampedAlong = clamp(along, 0.0, segLen);
-  float perp = dot(relAspect, perpAspect);
-  float absPerp = abs(perp);
+  float across = dot(relAspect, perpAspect);
 
-  float halfW = max(0.012, uBladeWidth * 0.5);
-  float endDist = abs(along - clampedAlong);
-  float radial = length(vec2(endDist, max(0.0, absPerp - halfW * 0.72)));
+  float halfW = max(0.014, uBladeWidth * 0.5);
+  float halfL = max(0.006, halfW / 2.3);
+  float acrossNorm = across / halfW;
+  float absAcross = abs(acrossNorm);
+  float taper = 1.0 - 0.20 * clamp(absAcross * absAcross, 0.0, 1.0);
+  float alongNorm = abs(along - clampedAlong) / max(0.004, halfL * taper);
 
-  if (radial > halfW * 1.48) {
-    outColor = currColor;
-    outHeight = currHeight;
-    return;
-  }
+  if (absAcross > 1.32 || alongNorm > 1.38) { outColor = currColor; outHeight = currHeight; return; }
 
-  float bladeMask = 1.0 - smoothstep(halfW * 0.18, halfW * 1.12, radial);
-  float perpNorm = clamp(perp / halfW, -1.35, 1.35);
-  float endFade = 1.0 - smoothstep(0.0, halfW * 0.85, endDist);
+  float bladeDist = length(vec2(max(0.0, absAcross - 0.86), max(0.0, alongNorm - 0.72)));
+  float bladeMask = 1.0 - smoothstep(0.02, 0.26, bladeDist);
+  float endFade = 1.0 - smoothstep(0.55, 1.25, alongNorm);
 
-  // Smooth Poiseuille shear + gentle swirl curl stretches pigments into lush curved marbled ribbons
-  float shearProfile = 1.0 - 0.34 * clamp(perpNorm * perpNorm, 0.0, 1.0);
-  float speedFactor = clamp(uSpeed * 1.45, 0.35, 1.65);
-  float advectDist = min(segLen * 0.84, halfW * 1.05) * bladeMask * speedFactor * shearProfile;
-  float curl = sin(clamp(perpNorm, -1.0, 1.0) * 3.14159265) * 0.20 * bladeMask;
+  float perpClamped = clamp(acrossNorm, -1.0, 1.0);
+  float shearProfile = 1.0 - 0.22 * (perpClamped * perpClamped);
+  float speedFactor = clamp(uSpeed * 1.4, 0.38, 1.6);
+  float advectDist = min(segLen * 0.90, halfW * 1.10) * bladeMask * speedFactor * shearProfile;
+  float curl = sin(perpClamped * 3.14159265) * 0.10 * bladeMask;
   float safeAspect = max(0.001, uAspect);
   vec2 offsetAspect = -dirAspect * advectDist + perpAspect * (advectDist * curl);
   vec2 sampleUv = clamp(vUv + vec2(offsetAspect.x / safeAspect, offsetAspect.y), 0.001, 0.999);
@@ -203,8 +196,7 @@ void main() {
   vec4 advColor = texture(uColorTex, sampleUv);
   vec4 advHeight = texture(uHeightTex, sampleUv);
 
-  // Gentle 2-tap transverse ribbon diffusion keeps marbled streaks creamy instead of aliased
-  vec2 perpUv = vec2(perpAspect.x / safeAspect, perpAspect.y) * max(uTexelSize.x, uTexelSize.y) * 1.25;
+  vec2 perpUv = vec2(perpAspect.x / safeAspect, perpAspect.y) * max(uTexelSize.x, uTexelSize.y) * 1.2;
   vec4 advSideA = texture(uColorTex, clamp(sampleUv + perpUv, 0.001, 0.999));
   vec4 advSideB = texture(uColorTex, clamp(sampleUv - perpUv, 0.001, 0.999));
   float sideW = (step(0.02, advSideA.a) + step(0.02, advSideB.a)) * 0.14;
@@ -215,70 +207,75 @@ void main() {
     smoothAdvRgb = mix(advColor.rgb, sideAvg, sideW * bladeMask);
   }
 
-  // Mass-conserving semi-Lagrangian advection: pushes paint forward in the stroke direction
-  // while cleanly pulling/retracting the trailing edge instead of stretching outward forever.
-  float moveFactor = clamp(segLen / max(0.008, halfW * 0.42), 0.18, 1.0);
-  float carryColor = bladeMask * clamp(0.76 * uPressure, 0.45, 0.90) * step(0.12, advColor.a);
-  float advectAlphaW = bladeMask * clamp(0.56 * uPressure, 0.34, 0.76) * moveFactor;
-  float carriedAlpha = mix(currColor.a, advColor.a, advectAlphaW);
+  float moveFactor = clamp(segLen / max(0.006, halfL * 0.95), 0.25, 1.0);
+  float loadClamped = clamp(uKnifeLoad, 0.0, 1.0);
+  float loadGate = smoothstep(0.01, 0.18, loadClamped);
+  float nextAlpha = currColor.a;
+  vec3 smearedRgb = currColor.rgb;
 
-  // Strict cohesive paint-boundary snap: prevents interior semi-transparent 0.15-0.85 wash
-  // where the slab background could bleed through and shift perceived pigment color,
-  // while staying non-erosive across multi-pass swirls (upper area cap handled by surface tension).
-  float snappedAlpha = smoothstep(0.24, 0.44, carriedAlpha);
-  float nextAlpha = mix(currColor.a, snappedAlpha, bladeMask);
+  if (currColor.a >= 0.42) {
+    if (advColor.a < 0.42 && bladeMask > 0.52) {
+      float scoopW = bladeMask * clamp(0.58 * uPressure, 0.38, 0.78) * moveFactor;
+      float liftedA = mix(currColor.a, advColor.a, scoopW);
+      nextAlpha = smoothstep(0.42, 0.48, liftedA);
+    } else {
+      nextAlpha = 1.0;
+      float carryColor = bladeMask * clamp(0.76 * uPressure, 0.45, 0.90);
+      smearedRgb = mix(currColor.rgb, smoothAdvRgb, carryColor);
+    }
+  } else if (loadClamped > 0.005 && advColor.a >= 0.42 && bladeMask > 0.32 && along >= -halfL * 0.2) {
+    float depositW = bladeMask * clamp(0.62 * uPressure, 0.40, 0.82) * moveFactor * loadGate;
+    float carriedA = advColor.a * depositW;
+    nextAlpha = smoothstep(0.34, 0.40, carriedA);
+    smearedRgb = mix(smoothAdvRgb, uKnifeLoadColor, 0.18 * loadGate);
+  } else {
+    outColor = currColor;
+    outHeight = currHeight;
+    return;
+  }
 
-  vec3 smearedRgb = currColor.a < 0.12
-    ? smoothAdvRgb
-    : mix(currColor.rgb, smoothAdvRgb, carryColor);
-
-  // Organic low-frequency marbling convergence toward analytical Kubelka-Munk target color
   if (uHasTarget > 0.5 && nextAlpha > 0.12) {
-    float organicMarble = 0.60 + 0.40 * fbm2(vec2(perpNorm * 1.5, along * 4.5));
+    float organicMarble = 0.60 + 0.40 * fbm2(vec2(acrossNorm * 1.5, along * 4.5));
     float pull = clamp(bladeMask * uPullStrength * (0.20 + 0.80 * uMixProgress) * organicMarble, 0.0, 0.82);
     smearedRgb = mix(smearedRgb, uTargetColor, pull);
   }
 
-  // Heavy-body impasto heightfield: crisp 8-tap relaxation preserves bold oil ridges
   vec2 hStep = uTexelSize * 1.15;
-  float hL  = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x,  0.0),     0.001, 0.999)).r;
-  float hR  = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x,  0.0),     0.001, 0.999)).r;
-  float hD  = texture(uHeightTex, clamp(sampleUv + vec2( 0.0,     -hStep.y), 0.001, 0.999)).r;
-  float hU  = texture(uHeightTex, clamp(sampleUv + vec2( 0.0,      hStep.y), 0.001, 0.999)).r;
+  float hL = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x, 0.0), 0.001, 0.999)).r;
+  float hR = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x, 0.0), 0.001, 0.999)).r;
+  float hD = texture(uHeightTex, clamp(sampleUv + vec2(0.0, -hStep.y), 0.001, 0.999)).r;
+  float hU = texture(uHeightTex, clamp(sampleUv + vec2(0.0,  hStep.y), 0.001, 0.999)).r;
   float hDL = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x, -hStep.y), 0.001, 0.999)).r;
   float hDR = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x, -hStep.y), 0.001, 0.999)).r;
   float hUL = texture(uHeightTex, clamp(sampleUv + vec2(-hStep.x,  hStep.y), 0.001, 0.999)).r;
   float hUR = texture(uHeightTex, clamp(sampleUv + vec2( hStep.x,  hStep.y), 0.001, 0.999)).r;
-  float relaxedAdvH = (advHeight.r * 2.5 + (hL + hR + hD + hU) * 1.0 + (hDL + hDR + hUL + hUR) * 0.625) / 9.0;
+  float relaxedAdvH = (advHeight.r * 2.5 + (hL + hR + hD + hU) + (hDL + hDR + hUL + hUR) * 0.625) / 9.0;
 
   float cL = texture(uHeightTex, clamp(vUv + vec2(-hStep.x, 0.0), 0.001, 0.999)).r;
   float cR = texture(uHeightTex, clamp(vUv + vec2( hStep.x, 0.0), 0.001, 0.999)).r;
-  float cD = texture(uHeightTex, clamp(vUv + vec2( 0.0, -hStep.y), 0.001, 0.999)).r;
-  float cU = texture(uHeightTex, clamp(vUv + vec2( 0.0,  hStep.y), 0.001, 0.999)).r;
+  float cD = texture(uHeightTex, clamp(vUv + vec2(0.0, -hStep.y), 0.001, 0.999)).r;
+  float cU = texture(uHeightTex, clamp(vUv + vec2(0.0,  hStep.y), 0.001, 0.999)).r;
   float localRelaxH = (currHeight.r * 2.5 + cL + cR + cD + cU) / 6.5;
 
-  float baseH = mix(currHeight.r, localRelaxH, bladeMask * 0.30);
-  float carvedH = mix(baseH, relaxedAdvH, advectAlphaW * 0.84);
-  float paintPresence = smoothstep(0.28, 0.56, nextAlpha);
+  float advHWeight = bladeMask * clamp(0.56 * uPressure, 0.34, 0.76) * moveFactor;
+  float carvedH = mix(mix(currHeight.r, localRelaxH, bladeMask * 0.30), relaxedAdvH, advHWeight * 0.82);
+  float paintPresence = smoothstep(0.32, 0.56, nextAlpha);
 
-  // Sculptural heavy-body blade pass: concave sweep + crisp directional steel-edge striations
-  float bladeDish = 0.89 + 0.10 * clamp(perpNorm * perpNorm, 0.0, 1.0);
-  float broadWave = sin(perpNorm * 2.4 + fbm2(vUv * 4.8) * 1.9) * 0.036;
-  float targetKnifeH = clamp(carvedH * (bladeDish + broadWave), 0.24, 1.22);
+  float centerMask = (1.0 - smoothstep(0.64, 0.76, absAcross)) * bladeMask * endFade;
+  float flatSatinH = clamp(mix(carvedH, 0.58, 0.40), 0.28, 0.94);
+  float ridgeDelta = (absAcross - 0.90) / 0.14;
+  float sideRidge = exp(-(ridgeDelta * ridgeDelta)) * endFade * smoothstep(0.50, 0.76, absAcross);
+  float ridgeHeadroom = clamp(1.30 - carvedH, 0.0, 1.0);
 
-  // Bold rolled paint berms along the knife edges for authentic heavy-body thickness
-  float edgeBerm = exp(-pow((abs(perpNorm) - 0.84) / 0.30, 2.0)) * endFade;
-  float bermHeadroom = clamp(1.22 - carvedH, 0.0, 1.0);
-  float nextH = mix(carvedH, targetKnifeH, bladeMask * 0.42 * paintPresence);
-  nextH += edgeBerm * 0.115 * bermHeadroom * paintPresence;
+  float nextH = mix(carvedH, flatSatinH, centerMask * 0.52 * paintPresence);
+  nextH += sideRidge * 0.19 * ridgeHeadroom * paintPresence;
   nextH *= paintPresence;
 
-  // Directional knife-blade micro-striations carved into fine-height channel (h.g)
-  float bladeGroove = sin(perpNorm * 13.5 + fbm2(vec2(perpNorm * 3.2, along * 5.2)) * 2.1) * 0.24;
-  float fineGrain = (fbm2(vec2(perpNorm * 11.5, along * 2.4)) - 0.5) * 0.22;
-  float targetMicro = clamp(0.5 + (bladeGroove + fineGrain) * (0.55 + 0.45 * clamp(uSpeed, 0.2, 1.4)), 0.08, 0.92);
-  float advMicro = mix(currHeight.g, advHeight.g, advectAlphaW * 0.7);
-  float nextMicro = mix(0.5, mix(advMicro, targetMicro, bladeMask * 0.58), paintPresence);
+  float steelGroove = sin(acrossNorm * 18.0 + fbm2(vec2(acrossNorm * 4.5, along * 1.4)) * 1.1) * 0.26;
+  float fineGrain = (fbm2(vec2(acrossNorm * 14.0, along * 1.6)) - 0.5) * 0.16;
+  float targetMicro = clamp(0.5 + (steelGroove + fineGrain) * (0.58 + 0.42 * clamp(uSpeed, 0.2, 1.4)), 0.08, 0.92);
+  float advMicro = mix(currHeight.g, advHeight.g, advHWeight * 0.7);
+  float nextMicro = mix(0.5, mix(advMicro, targetMicro, bladeMask * 0.62), paintPresence);
   float nextStir = clamp(max(currHeight.b, advHeight.b * 0.92) + bladeMask * 0.16 * paintPresence, 0.0, 1.0) * paintPresence;
   float nextWet = max(currHeight.a * paintPresence, bladeMask * paintPresence);
 
@@ -316,7 +313,7 @@ void main() {
 
   // Positive signedKeep = kept side, negative = discarded side
   float signedKeep = (coord - (uCutPos + wobble)) * uKeepSign;
-  float keepMask = smoothstep(-0.004, 0.005, signedKeep);
+  float keepMask = smoothstep(-0.001, 0.004, signedKeep);
   if (keepMask <= 0.001) {
     outColor = vec4(0.0);
     outHeight = vec4(0.0, 0.5, 0.0, 0.0);
@@ -324,71 +321,13 @@ void main() {
   }
 
   // Crisp raised impasto edge bead right along the palette knife lift seam
-  float cutBead = exp(-pow((signedKeep - 0.012) / 0.011, 2.0)) * smoothstep(0.12, 0.42, c.a);
+  float cutBeadD = (signedKeep - 0.012) / 0.011;
+  float cutBead = exp(-(cutBeadD * cutBeadD)) * smoothstep(0.12, 0.42, c.a);
   float nextH = clamp(h.r + cutBead * 0.28, 0.0, 1.4);
   float nextMicro = clamp(h.g + cutBead * 0.14, 0.0, 1.0);
 
   outColor = vec4(c.rgb, c.a * keepMask);
   outHeight = vec4(nextH * keepMask, mix(0.5, nextMicro, keepMask), h.b * keepMask, h.a * keepMask);
-}
-`;
-
-const SURFACE_TENSION_FRAG = `#version 300 es
-precision highp float;
-
-in vec2 vUv;
-uniform sampler2D uColorTex;
-uniform sampler2D uHeightTex;
-uniform vec2 uCentroid;
-uniform vec2 uTexelSize;
-uniform float uStrength;
-
-layout(location = 0) out vec4 outColor;
-layout(location = 1) out vec4 outHeight;
-
-void main() {
-  vec4 c = texture(uColorTex, vUv);
-  vec4 h = texture(uHeightTex, vUv);
-
-  if (c.a < 0.02) {
-    outColor = vec4(0.0);
-    outHeight = vec4(0.0, 0.5, 0.0, 0.0);
-    return;
-  }
-
-  // Retract only the outermost thin perimeter fringe toward the puddle centroid
-  vec2 stepUv = uTexelSize * (1.8 + 4.2 * clamp(uStrength, 0.0, 1.0));
-  float aL = texture(uColorTex, clamp(vUv + vec2(-stepUv.x, 0.0), 0.001, 0.999)).a;
-  float aR = texture(uColorTex, clamp(vUv + vec2( stepUv.x, 0.0), 0.001, 0.999)).a;
-  float aD = texture(uColorTex, clamp(vUv + vec2(0.0, -stepUv.y), 0.001, 0.999)).a;
-  float aU = texture(uColorTex, clamp(vUv + vec2(0.0,  stepUv.y), 0.001, 0.999)).a;
-  float minNeighA = min(min(aL, aR), min(aD, aU));
-
-  // Interior pixels (fully surrounded by opaque paint) stay 100% untouched and opaque
-  if (minNeighA >= 0.72) {
-    outColor = vec4(c.rgb, 1.0);
-    outHeight = h;
-    return;
-  }
-
-  // Pull outer fringe slightly inward along the radial vector away from centroid
-  vec2 fromCenter = vUv - uCentroid;
-  float distC = length(fromCenter);
-  vec2 outward = distC > 1e-4 ? fromCenter / distC : vec2(1.0, 0.0);
-  vec2 outerUv = clamp(vUv + outward * stepUv, 0.001, 0.999);
-  float outerA = texture(uColorTex, outerUv).a;
-
-  // Perimeter pixel facing empty slab retracts cleanly; inner rim thickens slightly
-  float keepA = smoothstep(0.35, 0.62, mix(c.a, outerA, clamp(uStrength * 0.92, 0.25, 0.95)));
-  if (keepA <= 0.01) {
-    outColor = vec4(0.0);
-    outHeight = vec4(0.0, 0.5, 0.0, 0.0);
-    return;
-  }
-
-  float rimThick = (1.0 - minNeighA) * 0.045 * clamp(uStrength, 0.0, 1.0);
-  outColor = vec4(c.rgb, keepA);
-  outHeight = vec4(clamp(h.r + rimThick, 0.0, 1.38), h.g, h.b, h.a);
 }
 `;
 
@@ -523,7 +462,7 @@ vec4 shadePaintAt(vec2 uv) {
   vec4 c = texture(uColorTex, uv);
   vec4 h = texture(uHeightTex, uv);
   // Crisp cohesive paint boundary: strict 1.0 opacity inside paint (zero background bleed-through)
-  float alpha = smoothstep(0.38, 0.62, c.a);
+  float alpha = smoothstep(0.42, 0.54, c.a);
   if (alpha <= 0.001) {
     return vec4(0.0);
   }
@@ -637,7 +576,8 @@ void main() {
     }
 
     float bladePos = uCutPos - uKeepSign * slide * 0.92;
-    float bladeLine = exp(-pow((coord - bladePos) / 0.006, 2.0)) * (1.0 - p);
+    float bladeLineD = (coord - bladePos) / 0.006;
+    float bladeLine = exp(-(bladeLineD * bladeLineD)) * (1.0 - p);
     float bladeA = bladeLine * 0.45;
     vec3 finalRgb = premulRgb * (1.0 - bladeA) + vec3(0.95) * bladeA;
     float finalA = clamp(outA + bladeA * (1.0 - outA), 0.0, 1.0);
@@ -694,6 +634,8 @@ interface StrokeUniforms {
   aspect: WebGLUniformLocation | null;
   pressure: WebGLUniformLocation | null;
   texelSize: WebGLUniformLocation | null;
+  knifeLoad: WebGLUniformLocation | null;
+  knifeLoadColor: WebGLUniformLocation | null;
 }
 
 interface TossUniforms {
@@ -703,14 +645,6 @@ interface TossUniforms {
   cutPos: WebGLUniformLocation | null;
   keepSign: WebGLUniformLocation | null;
   cutSeed: WebGLUniformLocation | null;
-}
-
-interface SurfaceTensionUniforms {
-  colorTex: WebGLUniformLocation | null;
-  heightTex: WebGLUniformLocation | null;
-  centroid: WebGLUniformLocation | null;
-  texelSize: WebGLUniformLocation | null;
-  strength: WebGLUniformLocation | null;
 }
 
 interface FinishUniforms {
@@ -825,7 +759,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private dabProg: WebGLProgram | null = null;
   private strokeProg: WebGLProgram | null = null;
   private tossCommitProg: WebGLProgram | null = null;
-  private surfaceTensionProg: WebGLProgram | null = null;
   private finishProg: WebGLProgram | null = null;
   private downsampleProg: WebGLProgram | null = null;
   private copyProg: WebGLProgram | null = null;
@@ -834,7 +767,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private dabLoc: DabUniforms | null = null;
   private strokeLoc: StrokeUniforms | null = null;
   private tossLoc: TossUniforms | null = null;
-  private surfaceTensionLoc: SurfaceTensionUniforms | null = null;
   private finishLoc: FinishUniforms | null = null;
   private downsampleLoc: DownsampleUniforms | null = null;
   private copyLoc: CopyUniforms | null = null;
@@ -967,7 +899,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.dabProg = linkProgram(gl, FULLSCREEN_VERT, DAB_FRAG);
     this.strokeProg = linkProgram(gl, FULLSCREEN_VERT, STROKE_FRAG);
     this.tossCommitProg = linkProgram(gl, FULLSCREEN_VERT, TOSS_HALF_COMMIT_FRAG);
-    this.surfaceTensionProg = linkProgram(gl, FULLSCREEN_VERT, SURFACE_TENSION_FRAG);
     this.finishProg = linkProgram(gl, FULLSCREEN_VERT, FINISH_BLEND_FRAG);
     this.downsampleProg = linkProgram(gl, FULLSCREEN_VERT, DOWNSAMPLE_FRAG);
     this.copyProg = linkProgram(gl, FULLSCREEN_VERT, COPY_FRAG);
@@ -997,6 +928,8 @@ export class WebGLSlabRenderer implements SlabRenderer {
       aspect: gl.getUniformLocation(this.strokeProg, 'uAspect'),
       pressure: gl.getUniformLocation(this.strokeProg, 'uPressure'),
       texelSize: gl.getUniformLocation(this.strokeProg, 'uTexelSize'),
+      knifeLoad: gl.getUniformLocation(this.strokeProg, 'uKnifeLoad'),
+      knifeLoadColor: gl.getUniformLocation(this.strokeProg, 'uKnifeLoadColor'),
     };
 
     this.tossLoc = {
@@ -1006,14 +939,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
       cutPos: gl.getUniformLocation(this.tossCommitProg, 'uCutPos'),
       keepSign: gl.getUniformLocation(this.tossCommitProg, 'uKeepSign'),
       cutSeed: gl.getUniformLocation(this.tossCommitProg, 'uCutSeed'),
-    };
-
-    this.surfaceTensionLoc = {
-      colorTex: gl.getUniformLocation(this.surfaceTensionProg, 'uColorTex'),
-      heightTex: gl.getUniformLocation(this.surfaceTensionProg, 'uHeightTex'),
-      centroid: gl.getUniformLocation(this.surfaceTensionProg, 'uCentroid'),
-      texelSize: gl.getUniformLocation(this.surfaceTensionProg, 'uTexelSize'),
-      strength: gl.getUniformLocation(this.surfaceTensionProg, 'uStrength'),
     };
 
     this.finishLoc = {
@@ -1371,6 +1296,13 @@ export class WebGLSlabRenderer implements SlabRenderer {
       gl.uniform1f(loc.aspect, aspect);
       gl.uniform1f(loc.pressure, pressure);
       gl.uniform2f(loc.texelSize, texelX, texelY);
+      gl.uniform1f(loc.knifeLoad, Math.max(0, Math.min(1, params.knifeLoad ?? 1)));
+      const loadRgb = params.knifeLoadRgb ?? params.targetRgb;
+      if (loadRgb) {
+        gl.uniform3f(loc.knifeLoadColor, loadRgb[0] / 255, loadRgb[1] / 255, loadRgb[2] / 255);
+      } else {
+        gl.uniform3f(loc.knifeLoadColor, 0, 0, 0);
+      }
     });
   }
 
@@ -1405,23 +1337,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
         },
       );
     }
-  }
-
-  applySurfaceTension(strength: number, centroidX: number, centroidY: number): void {
-    const loc = this.surfaceTensionLoc;
-    if (!loc || !this.buffers) return;
-    const safeStrength = Math.max(0, Math.min(1, strength));
-    if (safeStrength <= 0.001) return;
-    const texelX = 1 / this.buffers.width;
-    const texelY = 1 / this.buffers.height;
-    const glCy = 1 - Math.max(0, Math.min(1, centroidY));
-    const glCx = Math.max(0, Math.min(1, centroidX));
-
-    this.runSimPass(this.surfaceTensionProg, loc.colorTex, loc.heightTex, (gl) => {
-      gl.uniform2f(loc.centroid, glCx, glCy);
-      gl.uniform2f(loc.texelSize, texelX, texelY);
-      gl.uniform1f(loc.strength, safeStrength);
-    });
   }
 
   applyFinishBlend(
@@ -1699,7 +1614,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
     if (this.dabProg) gl.deleteProgram(this.dabProg);
     if (this.strokeProg) gl.deleteProgram(this.strokeProg);
     if (this.tossCommitProg) gl.deleteProgram(this.tossCommitProg);
-    if (this.surfaceTensionProg) gl.deleteProgram(this.surfaceTensionProg);
     if (this.finishProg) gl.deleteProgram(this.finishProg);
     if (this.downsampleProg) gl.deleteProgram(this.downsampleProg);
     if (this.copyProg) gl.deleteProgram(this.copyProg);
@@ -1712,7 +1626,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.dabProg = null;
     this.strokeProg = null;
     this.tossCommitProg = null;
-    this.surfaceTensionProg = null;
     this.finishProg = null;
     this.downsampleProg = null;
     this.copyProg = null;
@@ -1720,7 +1633,6 @@ export class WebGLSlabRenderer implements SlabRenderer {
     this.dabLoc = null;
     this.strokeLoc = null;
     this.tossLoc = null;
-    this.surfaceTensionLoc = null;
     this.finishLoc = null;
     this.downsampleLoc = null;
     this.copyLoc = null;
@@ -1732,3 +1644,4 @@ export class WebGLSlabRenderer implements SlabRenderer {
     }
   }
 }
+

@@ -245,6 +245,28 @@ export function computeVolumeAreaBudget(volume: number): number {
 }
 
 /**
+ * Scales the effective palette-knife blade width smoothly with active paint volume:
+ * compact narrower tip footprint for 0.25-0.5 dabs, fuller broadside ribbon for 2-10 dabs.
+ */
+export function computeEffectiveBladeWidth(volume: number, pressure = 1.0): number {
+  const effVol = clamp(Number.isFinite(volume) ? volume : 0.25, 0.25, 10);
+  const t = clamp((Math.sqrt(effVol) - 0.5) / (Math.sqrt(10) - 0.5), 0, 1);
+  const baseWidth = 0.088 + 0.080 * t;
+  const safePressure = clamp(pressure, 0.4, 1.6);
+  return baseWidth * (0.85 + 0.15 * safePressure);
+}
+
+/**
+ * Caps the finite knife paint reservoir capacity smoothly by active paint volume so a tiny
+ * 0.25-dab puddle loads only a tiny amount while a lush 4-dab pile loads a generous stroke.
+ */
+export function computeKnifeLoadCapacity(volume: number): number {
+  if (!Number.isFinite(volume) || volume <= 1e-6) return 0;
+  const effVol = clamp(volume, 0.25, 10);
+  return clamp(0.06 + 0.30 * Math.sqrt(effVol) + 0.01 * effVol, 0.18, 1.0);
+}
+
+/**
  * Computes painted mass centroid, bounding box, coverage, and exact longest-axis 50%-mass
  * split coordinate from a low-res RGBA grid (32x32).
  * Set `flipY: true` for WebGL2 `gl.readPixels` (bottom-to-top rows) and `false` for Canvas2D.

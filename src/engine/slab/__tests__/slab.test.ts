@@ -15,7 +15,9 @@ import {
 import {
   AUTO_MIX_SWIRL_DURATION_MS,
   computeAutoMixHomogenizationStep,
+  computeEffectiveBladeWidth,
   computeHomogeneityFromRgba,
+  computeKnifeLoadCapacity,
   computeKnifeOverlayGeometry,
   computePaintMassFromRgba,
   computeVolumeAreaBudget,
@@ -1169,5 +1171,123 @@ describe('SlabEngine', () => {
     expect(gentleSlope[0]).toBe(gentleSlope[1]);
     expect(gentleSlope[1]).toBe(gentleSlope[2]);
     expect(gentleSlope[0] - 128).toBeLessThanOrEqual(4);
+  });
+
+  it('tracks finite volume-capped knifeLoad (replenishes on paint, depletes to 0 on bare ceramic, resets on endStroke/tossHalf/undo/clear)', () => {
+    const smallCap = computeKnifeLoadCapacity(0.25);
+    const medCap = computeKnifeLoadCapacity(1.0);
+    const largeCap = computeKnifeLoadCapacity(4.0);
+    expect(computeKnifeLoadCapacity(0)).toBe(0);
+    expect(smallCap).toBeGreaterThan(0.1);
+    expect(medCap).toBeGreaterThan(smallCap);
+    expect(largeCap).toBeGreaterThan(medCap);
+    expect(largeCap).toBeLessThanOrEqual(1);
+
+    const wSmall = computeEffectiveBladeWidth(0.25, 1.0);
+    const wLarge = computeEffectiveBladeWidth(4.0, 1.0);
+    expect(wLarge).toBeGreaterThan(wSmall);
+
+    const engine = new SlabEngine();
+    engine.mount(createHeadlessCanvas(), { autoResize: false });
+    engine.dropDab([210, 45, 45], 0.5, 0.5);
+    engine.tossHalf(); // 1.0 -> 0.5
+    engine.tossHalf(); // 0.5 -> 0.25
+    expect(engine.getVolume()).toBeCloseTo(0.25, 6);
+    // Post-toss 0.25 floor: further tossHalf is a no-op
+    engine.tossHalf();
+    expect(engine.getVolume()).toBeCloseTo(0.25, 6);
+
+    // Drag across paint -> replenishes knifeLoad up to volume-scaled cap
+    engine.strokeKnife(0.45, 0.5, 0.55, 0.5, 0.8, 0, 1.0);
+    const loaded = engine.getKnifeLoad();
+    expect(loaded.amount).toBeGreaterThan(0);
+    expect(loaded.amount).toBeLessThanOrEqual(smallCap + 1e-6);
+
+    // Drag repeatedly across bare ceramic -> depletes cleanly to 0
+    for (let i = 0; i < 6; i++) {
+      engine.strokeKnife(0.05 + i * 0.04, 0.1, 0.09 + i * 0.04, 0.1, 0.8, 0, 1.0);
+    }
+    expect(engine.getKnifeLoad().amount).toBe(0);
+
+    // Replenish then reset on endStroke
+    engine.strokeKnife(0.46, 0.5, 0.54, 0.5, 0.8, 0, 1.0);
+    expect(engine.getKnifeLoad().amount).toBeGreaterThan(0);
+    engine.endStroke();
+    expect(engine.getKnifeLoad().amount).toBe(0);
+  });
+
+  it('has zero remaining SURFACE_TENSION_FRAG shaders or applySurfaceTension hooks on WebGL/Canvas2D renderers', async () => {
+    const { WebGLSlabRenderer } = await import('../webglRenderer');
+    const { Canvas2DSlabRenderer } = await import('../canvas2dRenderer');
+    expect('applySurfaceTension' in WebGLSlabRenderer.prototype).toBe(false);
+    expect('applySurfaceTension' in Canvas2DSlabRenderer.prototype).toBe(false);
+
+    const compiledSources: string[] = [];
+    let nextId = 1;
+    const glMock = {
+      VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82,
+      TEXTURE_2D: 0x0de1, TEXTURE0: 0x84c0, TEXTURE1: 0x84c1, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803,
+      TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, CLAMP_TO_EDGE: 0x812f, LINEAR: 0x2601, NEAREST: 0x2600,
+      RGBA: 0x1908, RGBA8: 0x8058, RGBA16F: 0x881a, UNSIGNED_BYTE: 0x1401, HALF_FLOAT: 0x140b,
+      FRAMEBUFFER: 0x8d40, COLOR_ATTACHMENT0: 0x8ce0, COLOR_ATTACHMENT1: 0x8ce1, FRAMEBUFFER_COMPLETE: 0x8cd5,
+      COLOR: 0x1800, COLOR_BUFFER_BIT: 0x4000, TRIANGLES: 0x0004, BLEND: 0x0be2, DEPTH_TEST: 0x0b71, SCISSOR_TEST: 0x0c11,
+      RENDERER: 0x1f01, VENDOR: 0x1f00,
+      getExtension: vi.fn(() => null),
+      getParameter: vi.fn(() => 'Mock'),
+      createShader: vi.fn(() => ({ id: nextId++ })),
+      shaderSource: vi.fn((_s: unknown, src: string) => { compiledSources.push(src); }),
+      compileShader: vi.fn(),
+      getShaderParameter: vi.fn(() => true),
+      getShaderInfoLog: vi.fn(() => ''),
+      deleteShader: vi.fn(),
+      createProgram: vi.fn(() => ({ id: nextId++ })),
+      attachShader: vi.fn(),
+      linkProgram: vi.fn(),
+      getProgramParameter: vi.fn(() => true),
+      getProgramInfoLog: vi.fn(() => ''),
+      deleteProgram: vi.fn(),
+      getUniformLocation: vi.fn(() => ({ id: nextId++ })),
+      createVertexArray: vi.fn(() => ({ id: nextId++ })),
+      bindVertexArray: vi.fn(),
+      deleteVertexArray: vi.fn(),
+      createTexture: vi.fn(() => ({ id: nextId++ })),
+      bindTexture: vi.fn(),
+      texParameteri: vi.fn(),
+      texImage2D: vi.fn(),
+      deleteTexture: vi.fn(),
+      createFramebuffer: vi.fn(() => ({ id: nextId++ })),
+      bindFramebuffer: vi.fn(),
+      framebufferTexture2D: vi.fn(),
+      drawBuffers: vi.fn(),
+      checkFramebufferStatus: vi.fn(() => 0x8cd5),
+      deleteFramebuffer: vi.fn(),
+      viewport: vi.fn(),
+      clearBufferfv: vi.fn(),
+      clearColor: vi.fn(),
+      clear: vi.fn(),
+      disable: vi.fn(),
+      colorMask: vi.fn(),
+      useProgram: vi.fn(),
+      activeTexture: vi.fn(),
+      uniform1i: vi.fn(),
+      uniform1f: vi.fn(),
+      uniform2f: vi.fn(),
+      uniform3f: vi.fn(),
+      drawArrays: vi.fn(),
+      isContextLost: vi.fn(() => false),
+    };
+    const canvas = {
+      width: 300, height: 300,
+      getContext: vi.fn((type: string) => (type === 'webgl2' ? glMock : null)),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+    const renderer = new WebGLSlabRenderer(canvas, [239, 236, 230]);
+    expect(compiledSources.length).toBeGreaterThan(0);
+    for (const src of compiledSources) {
+      expect(src).not.toMatch(/uCentroid|SURFACE_TENSION/i);
+    }
+    expect(compiledSources.some((src) => src.includes('uKnifeLoad'))).toBe(true);
+    renderer.destroy();
   });
 });

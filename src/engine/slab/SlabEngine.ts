@@ -4,8 +4,9 @@ import { Canvas2DSlabRenderer } from './canvas2dRenderer';
 import {
   clamp,
   clampRgb,
+  computeEffectiveBladeWidth,
+  computeKnifeLoadCapacity,
   computeTossCutFromDabs,
-  computeVolumeAreaBudget,
   DEFAULT_HANDLE_TO_BLADE_OFFSET,
   perceptualRgbDistance,
   resolveBladeTipFromHandle,
@@ -15,6 +16,7 @@ import type {
   ColorHomogeneityStats,
   DabPlacement,
   HandleToBladeOffset,
+  KnifeLoadState,
   KnifeStrokeParams,
   PaintMassStats,
   ReadonlyRgbTuple,
@@ -49,7 +51,6 @@ export const SWIRL_CHOREOGRAPHY_STYLES: readonly SwirlChoreographyStyle[] = [
 ] as const;
 
 const DEFAULT_SURFACE_HEX = '#EFECE6';
-const DEFAULT_BLADE_WIDTH = 0.125;
 const TOSS_ANIM_MS = 240;
 const FINISH_ANIM_MS = 220;
 const HOMOGENEITY_THROTTLE_MS = 250;
@@ -198,6 +199,7 @@ export class SlabEngine {
   private surfaceRgb: RgbTuple = hexToSRGB(DEFAULT_SURFACE_HEX);
   private targetRgb: RgbTuple | null = null;
   private knifeTipRgb: RgbTuple = [0, 0, 0];
+  private knifeLoad: KnifeLoadState = { amount: 0, r: 0, g: 0, b: 0 };
   private handedness: SlabHandedness = 'right';
 
   private dabs: ActiveDab[] = [];
@@ -557,7 +559,7 @@ export class SlabEngine {
     const safePressure = clamp(pressure, 0.4, 1.6);
     const resolvedAngle = angle ?? Math.atan2(dy, dx);
     const resolvedSpeed = Math.max(0.05, speed ?? dist * 6);
-    const bladeWidth = DEFAULT_BLADE_WIDTH * (0.85 + 0.15 * safePressure);
+    const bladeWidth = computeEffectiveBladeWidth(this.totalVolume, safePressure);
 
     // Track per-dab physical sweep & fold so untouched contrasting dabs cannot falsely report Blended
     let contactWeight = 0;
@@ -595,19 +597,45 @@ export class SlabEngine {
       }
     }
 
-    if (this.totalVolume > VOLUME_EPSILON && contactWeight > 0) {
+    const loadCap = computeKnifeLoadCapacity(this.totalVolume);
+    const midX = (cx0 + cx1) * 0.5;
+    const midY = (cy0 + cy1) * 0.5;
+    const inMassBounds =
+      this.lastPaintMass !== null &&
+      this.lastPaintMass.sampleCount >= 4 &&
+      midX >= this.lastPaintMass.minX - bladeWidth * 0.35 &&
+      midX <= this.lastPaintMass.maxX + bladeWidth * 0.35 &&
+      midY >= this.lastPaintMass.minY - bladeWidth * 0.35 &&
+      midY <= this.lastPaintMass.maxY + bladeWidth * 0.35;
+
+    if (this.totalVolume > VOLUME_EPSILON && (contactWeight > 0 || inMassBounds)) {
       this.homogeneityDirty = true;
       this.recomputeBlendState();
-
-      const sampledLocal: RgbTuple = [
-        accumR / contactWeight,
-        accumG / contactWeight,
-        accumB / contactWeight,
-      ];
+      const sampledLocal: RgbTuple =
+        contactWeight > 0
+          ? [accumR / contactWeight, accumG / contactWeight, accumB / contactWeight]
+          : this.targetRgb ?? this.knifeTipRgb;
       const blendedTip = this.targetRgb
         ? lerpRgb(sampledLocal, this.targetRgb, this.blendProgress)
         : clampRgb(sampledLocal);
       this.knifeTipRgb = lerpRgb(this.knifeTipRgb, blendedTip, 0.55);
+      const prevAmt = this.knifeLoad.amount;
+      const nextAmt = clamp(prevAmt + dist * 2.8 + 0.22 * loadCap, 0, loadCap);
+      const nextLoadRgb =
+        prevAmt <= 0.01
+          ? blendedTip
+          : lerpRgb([this.knifeLoad.r, this.knifeLoad.g, this.knifeLoad.b], blendedTip, 0.65);
+      this.knifeLoad = {
+        amount: nextAmt,
+        r: nextLoadRgb[0],
+        g: nextLoadRgb[1],
+        b: nextLoadRgb[2],
+      };
+    } else if (this.knifeLoad.amount > 0) {
+      this.knifeLoad = {
+        ...this.knifeLoad,
+        amount: Math.max(0, this.knifeLoad.amount - dist * 1.45),
+      };
     }
 
     if (this.renderer) {
@@ -627,6 +655,8 @@ export class SlabEngine {
         pullStrength,
         mixProgress: this.blendProgress,
         pressure: safePressure,
+        knifeLoad: clamp(this.knifeLoad.amount, 0, 1),
+        knifeLoadRgb: [this.knifeLoad.r, this.knifeLoad.g, this.knifeLoad.b],
       };
 
       if (typeof requestAnimationFrame === 'function') {
@@ -645,8 +675,13 @@ export class SlabEngine {
    */
   endStroke(): BlendState {
     this.flushPendingStrokes();
+    this.resetKnifeLoad();
+    if (this.renderer && this.dirty) {
+      this.dirty = false;
+      this.renderer.render();
+    }
     if (this.renderer && this.totalVolume > VOLUME_EPSILON) {
-      this.runSlabStatsSample(this.nowMs(), true);
+      this.runSlabStatsSample(this.nowMs());
     }
     this.recomputeBlendState();
     return this.getBlendState();
@@ -664,6 +699,7 @@ export class SlabEngine {
     options?: SwirlMixOptions,
   ): Promise<void> {
     this.cancelSwirlMix();
+    this.resetKnifeLoad();
     if (this.totalVolume <= VOLUME_EPSILON) {
       return Promise.resolve();
     }
@@ -834,7 +870,8 @@ export class SlabEngine {
   }
 
   tossHalf(): void {
-    if (this.totalVolume < MIN_TOSS_VOLUME - VOLUME_EPSILON) return;
+    if (this.totalVolume < MIN_TOSS_VOLUME * 2 - VOLUME_EPSILON) return;
+    this.resetKnifeLoad();
 
     this.finalizePendingAnimations();
     this.flushPendingStrokes();
@@ -951,6 +988,7 @@ export class SlabEngine {
     this.dabSequence = 0;
     this.targetRgb = null;
     this.knifeTipRgb = [0, 0, 0];
+    this.resetKnifeLoad();
     this.blendProgress = 0;
     this.blended = false;
     this.hasUntouchedDab = false;
@@ -1033,6 +1071,7 @@ export class SlabEngine {
     this.dabSequence = snap.dabSequence;
     this.targetRgb = snap.targetRgb ? [...snap.targetRgb] : null;
     this.knifeTipRgb = [...snap.knifeTipRgb];
+    this.resetKnifeLoad();
     this.blendProgress = snap.blendProgress;
     this.blended = snap.blended;
     this.hasUntouchedDab = snap.hasUntouchedDab;
@@ -1135,6 +1174,14 @@ export class SlabEngine {
     return [this.knifeTipRgb[0], this.knifeTipRgb[1], this.knifeTipRgb[2]];
   }
 
+  getKnifeLoad(): KnifeLoadState {
+    return { ...this.knifeLoad };
+  }
+
+  private resetKnifeLoad(): void {
+    this.knifeLoad = { amount: 0, r: 0, g: 0, b: 0 };
+  }
+
   getVolume(): number {
     return this.totalVolume;
   }
@@ -1153,6 +1200,7 @@ export class SlabEngine {
     this.cancelLoop();
     this.activeAnim = null;
     this.pendingStrokes.length = 0;
+    this.resetKnifeLoad();
 
     this.detachVisibilityListeners();
 
@@ -1466,7 +1514,7 @@ export class SlabEngine {
     return { x: clamp(sumX / wSum, 0, 1), y: clamp(sumY / wSum, 0, 1) };
   }
 
-  private runSlabStatsSample(now: number, allowMultiPassTension: boolean): void {
+  private runSlabStatsSample(now: number): void {
     if (!this.renderer) return;
     this.lastHomogeneityCheckMs = now;
     this.homogeneityDirty = false;
@@ -1488,22 +1536,6 @@ export class SlabEngine {
     }
     if (mass && mass.sampleCount >= 4) {
       this.lastPaintMass = mass;
-      // Enforce volume-coupled physical area cap via gentle cohesive edge retraction
-      if (this.renderer.applySurfaceTension && this.totalVolume > VOLUME_EPSILON) {
-        const budget = computeVolumeAreaBudget(this.totalVolume);
-        if (mass.coverage > budget * 1.06) {
-          const excessRatio = (mass.coverage - budget) / Math.max(0.02, budget);
-          const passes = allowMultiPassTension ? Math.min(4, Math.max(1, Math.ceil(excessRatio * 2.2))) : 1;
-          const strength = clamp(0.32 + excessRatio * 0.45, 0.32, 0.88);
-          for (let i = 0; i < passes; i++) {
-            this.renderer.applySurfaceTension(strength, mass.centroidX, mass.centroidY);
-          }
-          this.dirty = true;
-          if (allowMultiPassTension) {
-            this.renderer.render();
-          }
-        }
-      }
     }
   }
 
@@ -1738,6 +1770,7 @@ export class SlabEngine {
           this.lastP98Spread = 0;
           this.lastGpuHomogeneity = null;
           this.homogeneityDirty = false;
+          this.resetKnifeLoad();
           this.renderer.render();
           this.dirty = false;
           anim.resolve();
@@ -1777,7 +1810,7 @@ export class SlabEngine {
       (this.renderer.sampleSlabStats || this.renderer.sampleColorHomogeneity) &&
       now - this.lastHomogeneityCheckMs >= HOMOGENEITY_THROTTLE_MS
     ) {
-      this.runSlabStatsSample(now, false);
+      this.runSlabStatsSample(now);
       this.recomputeBlendState();
     }
 

@@ -181,7 +181,7 @@ export function isEmptyMix(mixOrAmounts: PigmentMix | Partial<PigmentAmounts>): 
 }
 
 export function canTossHalf(mixOrAmounts: PigmentMix | Partial<PigmentAmounts>): boolean {
-  return totalVolume(mixOrAmounts) >= MIN_TOSS_VOLUME - VOLUME_EPSILON;
+  return totalVolume(mixOrAmounts) >= MIN_TOSS_VOLUME * 2 - VOLUME_EPSILON;
 }
 
 export function formatDabCount(amount: number): string {

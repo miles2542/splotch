@@ -197,9 +197,14 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     const nx = -dy / dist;
     const ny = dx / dist;
 
-    target.save();
+    const load = Math.max(0, Math.min(1, params.knifeLoad ?? 1));
+    const paintRgb = params.targetRgb ?? params.knifeLoadRgb;
 
-    if (params.targetRgb) {
+    target.save();
+    // Gate bare-ceramic deposit strictly on finite knifeLoad (0 => source-atop only)
+    target.globalCompositeOperation = load > 0.005 ? 'source-over' : 'source-atop';
+
+    if (paintRgb) {
       const pullAlpha = Math.max(
         0.08,
         Math.min(0.68, params.pullStrength * (0.3 + params.mixProgress * 0.7)),
@@ -207,14 +212,15 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       target.beginPath();
       target.moveTo(x0, y0);
       target.lineTo(x1, y1);
-      target.strokeStyle = rgbCss(params.targetRgb, pullAlpha);
+      target.strokeStyle = rgbCss(paintRgb, load > 0.005 ? pullAlpha * Math.min(1, load * 2.2) : pullAlpha);
       target.lineWidth = bladePx;
-      target.lineCap = 'round';
+      target.lineCap = 'butt';
       target.stroke();
     }
 
-    // Creamy rolled paint berms along the two outer edges of the blade (no comb stripes)
-    const edgeOffset = bladePx * 0.44;
+    // Twin raised lateral impasto side ridges along the outer edges of the flat blade face
+    target.globalCompositeOperation = 'source-atop';
+    const edgeOffset = bladePx * 0.45;
     for (const side of [-1, 1]) {
       const ox = nx * edgeOffset * side;
       const oy = ny * edgeOffset * side;
@@ -222,9 +228,9 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
       target.beginPath();
       target.moveTo(x0 + ox, y0 + oy);
       target.lineTo(x1 + ox, y1 + oy);
-      target.strokeStyle = side < 0 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.11)';
-      target.lineWidth = Math.max(1.5, 2.2 * this.dpr);
-      target.lineCap = 'round';
+      target.strokeStyle = side < 0 ? 'rgba(255, 255, 255, 0.26)' : 'rgba(0, 0, 0, 0.14)';
+      target.lineWidth = Math.max(1.5, 2.4 * this.dpr);
+      target.lineCap = 'butt';
       target.stroke();
     }
 

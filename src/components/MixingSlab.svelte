@@ -159,7 +159,7 @@
     const flip = handedness === 'left' ? -1 : 1;
     const handleX = Math.max(0.04, Math.min(0.96, activeSwirlPose.bladeX - offset.dx * flip));
     const handleY = Math.max(0.04, Math.min(0.96, activeSwirlPose.bladeY - offset.dy));
-    const tiltDeg = Math.max(-18, Math.min(18, Math.cos(activeSwirlPose.angle) * 15));
+    const tiltDeg = Math.max(-22, Math.min(22, (Math.cos(activeSwirlPose.angle) * 16 + Math.sin(activeSwirlPose.angle) * 8 * flip)));
     const entryFade = Math.min(1, activeSwirlPose.progress / 0.08);
     const exitFade = activeSwirlPose.progress > 0.9 ? Math.max(0.75, 1 - ((activeSwirlPose.progress - 0.9) / 0.1) * 0.25) : 1;
     const opacity = 0.84 + 0.16 * Math.min(entryFade, exitFade);
@@ -327,9 +327,13 @@
       slab.strokeKnife(lastBladeX, lastBladeY, pose.bladeX, pose.bladeY, speed, angle);
       onBlendedChange(slab.isBlended());
 
-      // Subtle springy wrist tilt along horizontal travel
-      const rawTilt = Math.max(-18, Math.min(18, dx * 220));
-      knifeTiltDeg = knifeTiltDeg * 0.65 + rawTilt * 0.35;
+      // Subtle spring-damped wrist turn up to +-22 deg toward active drag direction
+      const handSign = handedness === 'left' ? -1 : 1;
+      const dirX = dx / dist;
+      const dirY = dy / dist;
+      const speedScale = Math.min(1, dist * 42);
+      const rawTilt = Math.max(-22, Math.min(22, (dirX * 18 + dirY * 10 * handSign) * speedScale));
+      knifeTiltDeg = knifeTiltDeg * 0.68 + rawTilt * 0.32;
 
       audioBridge.onKnifeMove(speedPxPerMs, !isEmpty);
       clearScrapeIdleTimer();
@@ -549,7 +553,7 @@
     <div
       class="pointer-events-none absolute z-10 will-change-transform"
       data-knife-parked={!automatedHandlePose && knifeParked ? 'true' : 'false'}
-      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeOpacity.toFixed(2)}; transform-origin: 0 0; transform: {knifeOuterTransform()}; transition: {!automatedHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 200ms var(--ease-out), transform 260ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
+      style="left: {(displayKnifeX * 100).toFixed(2)}%; top: {(displayKnifeY * 100).toFixed(2)}%; opacity: {displayKnifeOpacity.toFixed(2)}; transform-origin: 0 0; transform: {knifeOuterTransform()}; transition: {!automatedHandlePose && knifeParked ? 'left 260ms var(--ease-out), top 260ms var(--ease-out), opacity 200ms var(--ease-out), transform 260ms var(--ease-out)' : !displayKnifeActive ? 'opacity 140ms var(--ease-subtle), transform 220ms var(--ease-out)' : 'opacity 140ms var(--ease-subtle)'};"
     >
       <div style="transform: {knifeTranslateTransform()};">
         <img

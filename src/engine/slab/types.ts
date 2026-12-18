@@ -181,6 +181,13 @@ export interface DabPlacement {
   readonly seed: number;
 }
 
+export interface KnifeLoadState {
+  readonly amount: number;
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+}
+
 export interface KnifeStrokeParams {
   readonly x0: number;
   readonly y0: number;
@@ -193,6 +200,8 @@ export interface KnifeStrokeParams {
   readonly pullStrength: number;
   readonly mixProgress: number;
   readonly pressure?: number;
+  readonly knifeLoad?: number;
+  readonly knifeLoadRgb?: ReadonlyRgbTuple;
 }
 
 export interface SlabRenderer {
@@ -206,10 +215,6 @@ export interface SlabRenderer {
    * `cutProgress` advances 0 -> 1 across the animation; `commit` true finalizes the cut into the sim buffer.
    */
   applyTossHalf(cutProgress: number, commit: boolean, cutPlan?: TossHalfCutPlan): void;
-  /**
-   * Gentle cohesive surface-tension edge retraction when painted area exceeds the physical volume budget.
-   */
-  applySurfaceTension?(strength: number, centroidX: number, centroidY: number): void;
   /**
    * Smoothly homogenizes paint color toward `targetRgb` and optionally softens sharp knife spikes.
    * `blendStep` is in [0, 1]; `heightSmooth` (defaults to `blendStep`, pass `0` to preserve impasto ridges) is in [0, 1].

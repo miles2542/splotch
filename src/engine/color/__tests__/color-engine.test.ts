@@ -383,10 +383,10 @@ describe('3-stage <=10-dab recipe solver & reachable target generator', () => {
 });
 
 describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 60+ solver stress', () => {
-  it('enforces MIN_TOSS_VOLUME = 0.25 floor (1.0 -> 0.5 -> 0.25 -> 0.125) and formats fractional dabs honestly', () => {
+  it('enforces post-toss MIN_TOSS_VOLUME = 0.25 floor (1.0 -> 0.5 -> 0.25, blocked at 0.25) and formats fractional dabs honestly', () => {
     expect(MIN_TOSS_VOLUME).toBe(0.25);
 
-    // 1-dab mix: 1.0 -> 0.5 -> 0.25 -> 0.125 -> blocked no-op at 0.125
+    // 1-dab mix: 1.0 -> 0.5 -> 0.25 -> blocked no-op at 0.25 (never drops to 0.125)
     let mix = createPigmentMix('classic_10dab');
     mix = addDab(mix, 'mars_black', 1);
 
@@ -397,25 +397,21 @@ describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 
 
     mix = tossHalf(mix); // 0.25
     expect(totalVolume(mix)).toBeCloseTo(0.25, 10);
-    expect(canTossHalf(mix)).toBe(true);
-
-    mix = tossHalf(mix); // 0.125
-    expect(totalVolume(mix)).toBeCloseTo(0.125, 10);
-    expect(mix.amounts.mars_black).toBeCloseTo(0.125, 10);
+    expect(mix.amounts.mars_black).toBeCloseTo(0.25, 10);
     expect(canTossHalf(mix)).toBe(false);
 
-    // Further tossHalf calls are strict no-ops (no history entry, no drop below 0.125)
+    // Further tossHalf calls are strict no-ops (no history entry, never drops below 0.25)
     const beforeBlocked = mix;
     mix = tossHalf(mix);
     expect(mix).toBe(beforeBlocked);
-    expect(totalVolume(mix)).toBeCloseTo(0.125, 10);
+    expect(totalVolume(mix)).toBeCloseTo(0.25, 10);
     expect(isEmptyMix(mix)).toBe(false);
     expect(mixPigments(mix)).not.toBeNull();
     expect(mixPigmentsFastXYZ(mix)).not.toBeNull();
 
-    // Undoing the 0.125 tossHalf restores 0.25 cleanly
+    // Undoing the 0.25 tossHalf restores 0.5 cleanly
     const restored = undo(mix);
-    expect(totalVolume(restored)).toBeCloseTo(0.25, 10);
+    expect(totalVolume(restored)).toBeCloseTo(0.5, 10);
     expect(canTossHalf(restored)).toBe(true);
 
     // Multi-round workflow: 1 Black + 1 Red -> tossHalf (0.5+0.5) -> +1 White -> tossHalf (0.25+0.25+0.5)

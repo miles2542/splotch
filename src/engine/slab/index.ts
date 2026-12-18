@@ -1,7 +1,9 @@
 export * from './types';
 export {
   DEFAULT_HANDLE_TO_BLADE_OFFSET,
+  computeEffectiveBladeWidth,
   computeHomogeneityFromRgba,
+  computeKnifeLoadCapacity,
   computeKnifeOverlayGeometry,
   computePaintMassFromRgba,
   computeTossCutFromDabs,
