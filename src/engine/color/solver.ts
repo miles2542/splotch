@@ -23,6 +23,7 @@ import {
   colorToOKLCh,
   scoreFromDeltaE,
   xyzToLab,
+  xyzToOKLCh,
   type LabTuple,
   type OKLChTuple,
 } from './perceptual';
@@ -31,6 +32,7 @@ export interface SolverOptions {
   readonly maxDabs?: number;
   readonly beamWidth?: number;
   readonly simplicityToleranceDeltaE?: number;
+  readonly knownRecipe?: Readonly<PigmentAmounts>;
 }
 
 export interface SolverResult {
@@ -260,7 +262,7 @@ export function buildOptimalPlaySteps(amounts: Readonly<PigmentAmounts>): SlabAc
   return steps;
 }
 
-function isPlayableFractionalCounts(counts: ArrayLike<number>, maxDabs: number): boolean {
+export function isPlayableFractionalCounts(counts: ArrayLike<number>, maxDabs: number = MAX_CLASSIC_VOLUME): boolean {
   let vol = 0;
   let hasQuarters = false;
   let hasHalves = false;
@@ -270,6 +272,7 @@ function isPlayableFractionalCounts(counts: ArrayLike<number>, maxDabs: number):
 
   for (let i = 0; i < PIGMENT_COUNT; i++) {
     const v = counts[i];
+    if (!Number.isFinite(v) || v < -VOLUME_EPSILON) return false;
     if (v <= 1e-6) continue;
     const q = Math.round(v * 4);
     if (Math.abs(v * 4 - q) > 1e-4) return false;
@@ -285,20 +288,66 @@ function isPlayableFractionalCounts(counts: ArrayLike<number>, maxDabs: number):
     wholeCount += Math.floor(q / 4);
   }
 
+  const minPreToss = MIN_TOSS_VOLUME * 2 - VOLUME_EPSILON;
   if (vol <= VOLUME_EPSILON || vol > maxDabs + VOLUME_EPSILON) return false;
   if (hasQuarters) {
-    if (qCount < MIN_TOSS_VOLUME - VOLUME_EPSILON || qCount > maxDabs) return false;
+    if (qCount < minPreToss || qCount > maxDabs) return false;
     const afterToss1 = qCount * 0.5 + hCount;
-    if (afterToss1 < MIN_TOSS_VOLUME - VOLUME_EPSILON || afterToss1 > maxDabs + VOLUME_EPSILON) {
+    if (afterToss1 < minPreToss || afterToss1 > maxDabs + VOLUME_EPSILON) {
       return false;
     }
     return afterToss1 * 0.5 + wholeCount <= maxDabs + VOLUME_EPSILON;
   }
   if (hasHalves) {
-    if (hCount < MIN_TOSS_VOLUME - VOLUME_EPSILON || hCount > maxDabs) return false;
+    if (hCount < minPreToss || hCount > maxDabs) return false;
     return hCount * 0.5 + wholeCount <= maxDabs + VOLUME_EPSILON;
   }
   return wholeCount <= maxDabs;
+}
+
+/**
+ * Verifies a recipe is 100% playable under the exact engine rules (MAX_CLASSIC_VOLUME cap,
+ * MIN_TOSS_VOLUME * 2 pre-toss guard matching canTossHalf(), and exact final pigment parity).
+ */
+export function isPlayableRecipe(
+  amounts: Readonly<PigmentAmounts>,
+  maxDabs: number = MAX_CLASSIC_VOLUME,
+): { playable: boolean; tossCount: number } {
+  const counts = new Float64Array(PIGMENT_COUNT);
+  for (let i = 0; i < PIGMENT_COUNT; i++) {
+    counts[i] = amounts[PIGMENT_IDS[i]] ?? 0;
+  }
+  if (!isPlayableFractionalCounts(counts, maxDabs)) {
+    return { playable: false, tossCount: 0 };
+  }
+  const steps = buildOptimalPlaySteps(amounts);
+  const sim = new Float64Array(PIGMENT_COUNT);
+  let tossCount = 0;
+  const minPreToss = MIN_TOSS_VOLUME * 2 - VOLUME_EPSILON;
+  const vol = () => {
+    let s = 0;
+    for (let i = 0; i < PIGMENT_COUNT; i++) s += sim[i];
+    return s;
+  };
+  for (const step of steps) {
+    if (step.type === 'ADD_DAB') {
+      const idx = PIGMENT_IDS.indexOf(step.pigmentId);
+      if (idx < 0 || vol() + step.delta > maxDabs + VOLUME_EPSILON) {
+        return { playable: false, tossCount };
+      }
+      sim[idx] += step.delta;
+    } else if (step.type === 'TOSS_HALF') {
+      if (vol() < minPreToss) return { playable: false, tossCount };
+      for (let i = 0; i < PIGMENT_COUNT; i++) sim[i] *= 0.5;
+      tossCount++;
+    }
+  }
+  for (let i = 0; i < PIGMENT_COUNT; i++) {
+    if (Math.abs(sim[i] - counts[i]) > 1e-4) {
+      return { playable: false, tossCount };
+    }
+  }
+  return { playable: true, tossCount };
 }
 
 /** Stage 1: Continuous K/S Simplex-NNLS -> Hamilton rounded seeds for k = 1..maxDabs. */
@@ -385,8 +434,8 @@ export function solveRecipe(
     1,
     Math.min(20, Number.isFinite(rawMaxDabs) ? Math.floor(rawMaxDabs) : MAX_CLASSIC_VOLUME),
   );
-  const rawBeamWidth = options.beamWidth ?? 12;
-  const beamWidth = Math.max(4, Number.isFinite(rawBeamWidth) ? Math.floor(rawBeamWidth) : 12);
+  const rawBeamWidth = options.beamWidth ?? 24;
+  const beamWidth = Math.max(4, Number.isFinite(rawBeamWidth) ? Math.floor(rawBeamWidth) : 24);
   const simplicityTol =
     options.simplicityToleranceDeltaE !== undefined && Number.isFinite(options.simplicityToleranceDeltaE)
       ? Math.max(0, options.simplicityToleranceDeltaE)
@@ -676,17 +725,55 @@ export function solveRecipe(
     }
   }
 
-  const amounts = arrayToAmounts(winnerCounts);
+  let amounts = arrayToAmounts(winnerCounts);
 
   // Final verification through canonical spectral.mix(), matching player scoring parity:
   // when target is a hex string, score the quantized hex output so identical recipes always produce === score/deltaE.
-  const canonicalColor = mixPigments(amounts)!;
-  const canonicalHex = canonicalColor.toString({ format: 'hex', method: 'map' });
-  const verifiedLab =
+  let canonicalColor = mixPigments(amounts)!;
+  let canonicalHex = canonicalColor.toString({ format: 'hex', method: 'map' });
+  let verifiedLab =
     typeof target === 'string'
       ? xyzToLab(colorToSpectral(canonicalHex).XYZ)
       : xyzToLab(canonicalColor.XYZ);
-  const verifiedDeltaE = ciede2000(verifiedLab, targetLab);
+  let verifiedDeltaE = ciede2000(verifiedLab, targetLab);
+
+  // If a known generating recipe was supplied and is verified playable under the exact engine rules,
+  // include it as a candidate so Optimal is guaranteed 100.0% (deltaE = 0.00) on generated targets.
+  if (options.knownRecipe && isPlayableRecipe(options.knownRecipe, maxDabs).playable) {
+    const knownColor = mixPigments(options.knownRecipe);
+    if (knownColor) {
+      const knownHex = knownColor.toString({ format: 'hex', method: 'map' });
+      const knownLab =
+        typeof target === 'string'
+          ? xyzToLab(colorToSpectral(knownHex).XYZ)
+          : xyzToLab(knownColor.XYZ);
+      const knownDeltaE = ciede2000(knownLab, targetLab);
+      const knownCounts = new Float64Array(PIGMENT_COUNT);
+      for (let i = 0; i < PIGMENT_COUNT; i++) {
+        knownCounts[i] = options.knownRecipe[PIGMENT_IDS[i]] ?? 0;
+      }
+      const knownDistinct = countDistinct(knownCounts);
+      const knownTotal = Math.round(sumCounts(knownCounts) * 100) / 100;
+
+      const strictlyMoreAccurate = knownDeltaE < verifiedDeltaE - 1e-6;
+      const tiedAndSimpler =
+        Math.abs(knownDeltaE - verifiedDeltaE) <= 1e-6 &&
+        (knownDistinct < winnerDistinct ||
+          (knownDistinct === winnerDistinct && knownTotal < winnerTotal));
+
+      if (strictlyMoreAccurate || tiedAndSimpler) {
+        winnerCounts = knownCounts;
+        winnerTotal = knownTotal;
+        winnerDistinct = knownDistinct;
+        amounts = arrayToAmounts(knownCounts);
+        canonicalColor = knownColor;
+        canonicalHex = knownHex;
+        verifiedLab = knownLab;
+        verifiedDeltaE = knownDeltaE;
+      }
+    }
+  }
+
   const elapsedMs = performance.now() - t0;
 
   return {
@@ -936,6 +1023,24 @@ const VIBE_CONSTRAINTS: Readonly<Record<StudioVibe, VibeConstraint>> = {
   },
 };
 
+export type EndlessDifficulty = 'standard' | 'hard' | 'impossible';
+
+export interface EndlessDifficultyDef {
+  readonly id: EndlessDifficulty;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+export const ENDLESS_DIFFICULTIES: readonly EndlessDifficultyDef[] = [
+  { id: 'standard', label: 'Standard', shortLabel: 'Std' },
+  { id: 'hard', label: 'Hard', shortLabel: 'Hard' },
+  { id: 'impossible', label: 'Impossible', shortLabel: 'Imp' },
+] as const;
+
+export function isEndlessDifficulty(value: unknown): value is EndlessDifficulty {
+  return value === 'standard' || value === 'hard' || value === 'impossible';
+}
+
 export interface TargetGenerationOptions {
   readonly seed?: number;
   readonly minDabs?: number;
@@ -946,6 +1051,7 @@ export interface TargetGenerationOptions {
   readonly maxLightness?: number;
   readonly targetHueRange?: readonly [number, number];
   readonly vibe?: StudioVibe;
+  readonly difficulty?: EndlessDifficulty;
 }
 
 export interface GeneratedTarget {
@@ -958,6 +1064,7 @@ export interface GeneratedTarget {
   readonly isFractional?: boolean;
   readonly tossCount?: number;
   readonly vibe?: StudioVibe;
+  readonly difficulty?: EndlessDifficulty;
 }
 
 function isHueInRange(hue: number, range: readonly [number, number]): boolean {
@@ -1017,6 +1124,334 @@ function computeVibePenalty(
   return penalty;
 }
 
+// Lazy flat-typed 1- and 2-pigment LUT with fast L*/a*/b* bounding-box pruning
+// for Hard & Impossible Endless difficulty screening (<15ms avg across all 9 Vibes).
+let _twoPigLabs: Float64Array | null = null;
+function getTwoPigLabs(): Float64Array {
+  if (_twoPigLabs) return _twoPigLabs;
+  const labs: number[] = [];
+  const seen = new Set<string>();
+  const xyz: [number, number, number] = [0, 0, 0];
+  for (let a = 0; a < PIGMENT_COUNT; a++) {
+    const c = new Uint8Array(PIGMENT_COUNT);
+    c[a] = 1;
+    mixFactorsFastXYZ(c, xyz);
+    const l = xyzToLab(xyz);
+    labs.push(l[0], l[1], l[2]);
+  }
+  for (let a = 0; a < PIGMENT_COUNT; a++) {
+    for (let b = a + 1; b < PIGMENT_COUNT; b++) {
+      for (let ca = 1; ca <= 9; ca++) {
+        for (let cb = 1; cb <= 10 - ca; cb++) {
+          const g = gcd(ca, cb);
+          const ra = ca / g;
+          const rb = cb / g;
+          const key = `${a}:${ra},${b}:${rb}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const c = new Uint8Array(PIGMENT_COUNT);
+          c[a] = ra;
+          c[b] = rb;
+          mixFactorsFastXYZ(c, xyz);
+          const l = xyzToLab(xyz);
+          labs.push(l[0], l[1], l[2]);
+        }
+      }
+    }
+  }
+  _twoPigLabs = Float64Array.from(labs);
+  return _twoPigLabs;
+}
+
+const _lutLab: LabTuple = [0, 0, 0];
+function best2PigScoreFast(targetLab: LabTuple): number {
+  const lut = getTwoPigLabs();
+  const tL = targetLab[0];
+  const ta = targetLab[1];
+  const tb = targetLab[2];
+  let bestDE = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < lut.length; i += 3) {
+    const L = lut[i];
+    if (Math.abs(L - tL) > 20) continue;
+    const a = lut[i + 1];
+    const b = lut[i + 2];
+    const dE76Sq = (L - tL) ** 2 + (a - ta) ** 2 + (b - tb) ** 2;
+    if (dE76Sq > 900 && bestDE < 15) continue;
+    _lutLab[0] = L;
+    _lutLab[1] = a;
+    _lutLab[2] = b;
+    const dE = ciede2000(_lutLab, targetLab);
+    if (dE < bestDE) bestDE = dE;
+  }
+  return scoreFromDeltaE(bestDE);
+}
+
+function maxLeaveOneOutScore(counts: ArrayLike<number>, targetLab: LabTuple): number {
+  let maxSc = 0;
+  const trial = new Float64Array(PIGMENT_COUNT);
+  for (let drop = 0; drop < PIGMENT_COUNT; drop++) {
+    if (counts[drop] <= 1e-6) continue;
+    for (let j = 0; j < PIGMENT_COUNT; j++) trial[j] = j === drop ? 0 : counts[j];
+    const sc = scoreFromDeltaE(evaluateCountsFast(trial, targetLab));
+    if (sc > maxSc) maxSc = sc;
+  }
+  return maxSc;
+}
+
+function fastIntBeamScore(targetLab: LabTuple, maxDabs: number, beamWidth = 6): number {
+  interface BeamNode {
+    counts: Uint8Array;
+    dE: number;
+  }
+  let bestDE = Number.POSITIVE_INFINITY;
+  let beam: BeamNode[] = [];
+  for (let p = 0; p < PIGMENT_COUNT; p++) {
+    const c = new Uint8Array(PIGMENT_COUNT);
+    c[p] = 1;
+    const dE = evaluateCountsFast(c, targetLab);
+    if (dE < bestDE) bestDE = dE;
+    beam.push({ counts: c, dE });
+  }
+  beam.sort((a, b) => a.dE - b.dE);
+  beam = beam.slice(0, beamWidth);
+
+  for (let k = 2; k <= maxDabs; k++) {
+    const next: BeamNode[] = [];
+    const seen = new Set<string>();
+    for (let bi = 0; bi < beam.length; bi++) {
+      const parent = beam[bi].counts;
+      for (let p = 0; p < PIGMENT_COUNT; p++) {
+        const nc = new Uint8Array(parent);
+        nc[p]++;
+        const key = `${nc[0]},${nc[1]},${nc[2]},${nc[3]},${nc[4]},${nc[5]},${nc[6]},${nc[7]},${nc[8]}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const dE = evaluateCountsFast(nc, targetLab);
+        if (dE < bestDE) bestDE = dE;
+        next.push({ counts: nc, dE });
+      }
+    }
+    next.sort((a, b) => a.dE - b.dE);
+    beam = next.slice(0, beamWidth);
+  }
+  return scoreFromDeltaE(bestDE);
+}
+
+function sampleHardCounts(vibe: StudioVibe, rng: () => number, maxDabs: number): Float64Array | null {
+  const constraint = VIBE_CONSTRAINTS[vibe];
+  const pool = constraint.preferredPigments;
+  const c = new Float64Array(PIGMENT_COUNT);
+  const wantFrac = rng() < 0.45;
+  const nPig = rng() < 0.55 ? 3 : 4;
+
+  const chosen: number[] = [];
+  chosen.push(constraint.bodyPigments[Math.floor(rng() * constraint.bodyPigments.length)]);
+  let guard = 0;
+  while (chosen.length < nPig && guard++ < 30) {
+    const p = rng() < 0.88 ? pool[Math.floor(rng() * pool.length)] : Math.floor(rng() * PIGMENT_COUNT);
+    if (!chosen.includes(p)) chosen.push(p);
+  }
+  if (chosen.length < 3) return null;
+
+  if (wantFrac) {
+    // Clean 1-2 toss fractional with 2-6 body dabs
+    const tossCount = rng() < 0.65 ? 1 : 2;
+    const scale = tossCount === 1 ? 0.5 : 0.25;
+    const bodyDabs = 2 + Math.floor(rng() * 5); // 2..6
+    c[chosen[1]] = scale;
+    if (chosen.length === 3) {
+      c[chosen[2]] = tossCount === 1 ? [0.5, 1, 1.5][Math.floor(rng() * 3)] : [0.25, 0.5, 1][Math.floor(rng() * 3)];
+      c[chosen[0]] = bodyDabs;
+    } else {
+      c[chosen[2]] = tossCount === 1 ? [0.5, 1][Math.floor(rng() * 2)] : [0.25, 0.5][Math.floor(rng() * 2)];
+      const bodySplit = bodyDabs >= 3 ? 1 + Math.floor(rng() * (bodyDabs - 1)) : 1;
+      c[chosen[0]] = bodySplit;
+      c[chosen[3]] = bodyDabs - bodySplit;
+    }
+    if (sumCounts(c) > maxDabs + VOLUME_EPSILON) return null;
+    let hasFrac = false;
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      if (c[i] > 0 && Math.abs(c[i] - Math.round(c[i])) > 1e-3) {
+        hasFrac = true;
+        break;
+      }
+    }
+    if (!hasFrac) return null;
+    if (!isPlayableRecipe(arrayToAmounts(c), maxDabs).playable) return null;
+    return c;
+  }
+
+  // 55% integer (8-10 dabs, irreducible)
+  const cap = Math.min(maxDabs, MAX_CLASSIC_VOLUME);
+  const low = Math.min(8, cap);
+  const totalDabs = low + Math.floor(rng() * (cap - low + 1));
+  for (const p of chosen) c[p] = 1;
+  let rem = totalDabs - chosen.length;
+  while (rem > 0) {
+    c[chosen[Math.floor(rng() * chosen.length)]] += 1;
+    rem--;
+  }
+  let gVal = 0;
+  for (let i = 0; i < PIGMENT_COUNT; i++) {
+    if (c[i] > 0) gVal = gVal === 0 ? c[i] : gcd(gVal, c[i]);
+  }
+  if (gVal > 1) return null;
+  return c;
+}
+
+function sampleImpossibleCounts(vibe: StudioVibe, rng: () => number, maxDabs: number): Float64Array | null {
+  const constraint = VIBE_CONSTRAINTS[vibe];
+  const pool = constraint.preferredPigments;
+  const c = new Float64Array(PIGMENT_COUNT);
+  const isLightVibe = vibe === 'pastels' || vibe === 'summer' || vibe === 'spring';
+  const wantFrac = isLightVibe ? rng() < 0.85 : rng() < 0.55;
+  const nPig = rng() < 0.3 ? 3 : 4;
+
+  const chosen: number[] = [];
+  chosen.push(constraint.bodyPigments[Math.floor(rng() * constraint.bodyPigments.length)]);
+  let guard = 0;
+  while (chosen.length < nPig && guard++ < 30) {
+    const p = rng() < 0.88 ? pool[Math.floor(rng() * pool.length)] : Math.floor(rng() * PIGMENT_COUNT);
+    if (!chosen.includes(p)) chosen.push(p);
+  }
+  if (chosen.length < 3) return null;
+
+  if (wantFrac) {
+    if (isLightVibe && rng() < 0.6) {
+      c[chosen[0]] = 4 + Math.floor(rng() * 5); // 4..8
+      c[chosen[1]] = 0.25;
+      c[chosen[2]] = [0.25, 0.5, 0.75, 1, 1.5][Math.floor(rng() * 5)];
+      if (chosen[3] !== undefined) c[chosen[3]] = [0.25, 0.5, 1][Math.floor(rng() * 3)];
+    } else {
+      // Mid/dark balanced 1-2 toss (avoids 0.25^2 vanishing against 8 dark dabs)
+      c[chosen[0]] = [1.5, 2, 2.5, 3, 3.5][Math.floor(rng() * 5)];
+      c[chosen[1]] = [0.5, 0.75, 1][Math.floor(rng() * 3)];
+      c[chosen[2]] = [0.25, 0.5, 0.75, 1, 1.5][Math.floor(rng() * 5)];
+      if (chosen[3] !== undefined) c[chosen[3]] = [0.5, 0.75, 1, 1.5][Math.floor(rng() * 4)];
+    }
+    if (sumCounts(c) > maxDabs + VOLUME_EPSILON) return null;
+    let hasFrac = false;
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      if (c[i] > 0 && Math.abs(c[i] - Math.round(c[i])) > 1e-3) {
+        hasFrac = true;
+        break;
+      }
+    }
+    if (!hasFrac) return null;
+    if (!isPlayableRecipe(arrayToAmounts(c), maxDabs).playable) return null;
+    return c;
+  }
+
+  const cap = Math.min(maxDabs, MAX_CLASSIC_VOLUME);
+  const low = Math.min(8, cap);
+  const totalDabs = low + Math.floor(rng() * (cap - low + 1));
+  for (const p of chosen) c[p] = 1;
+  let rem = totalDabs - chosen.length;
+  while (rem > 0) {
+    c[chosen[Math.floor(rng() * chosen.length)]] += 1;
+    rem--;
+  }
+  let gVal = 0;
+  for (let i = 0; i < PIGMENT_COUNT; i++) {
+    if (c[i] > 0) gVal = gVal === 0 ? c[i] : gcd(gVal, c[i]);
+  }
+  if (gVal > 1) return null;
+  return c;
+}
+
+function generateDifficultyTarget(
+  vibe: StudioVibe,
+  difficulty: 'hard' | 'impossible',
+  rng: () => number,
+  maxDabs: number,
+  matchesConstraints: (oklch: OKLChTuple) => boolean,
+): GeneratedTarget | null {
+  const xyz: [number, number, number] = [0, 0, 0];
+  const maxAttempts = difficulty === 'impossible' ? 220 : 180;
+  const maxDeepChecks = 4;
+  let deepChecks = 0;
+
+  let best: { counts: Float64Array; rank: number } | null = null;
+
+  for (let a = 0; a < maxAttempts; a++) {
+    const c =
+      difficulty === 'impossible'
+        ? sampleImpossibleCounts(vibe, rng, maxDabs)
+        : sampleHardCounts(vibe, rng, maxDabs);
+    if (!c) continue;
+    const res = mixFactorsFastXYZ(c, xyz);
+    if (!res) continue;
+    if (!matchesConstraints(xyzToOKLCh(res))) continue;
+
+    const lab = xyzToLab(res);
+    // 1. Ultra-fast LOO check first (~0.005ms)
+    const loo = maxLeaveOneOutScore(c, lab);
+    if (difficulty === 'impossible') {
+      if (loo > 93.0 && best) continue;
+    } else {
+      if (loo > 96.0 && best) continue;
+    }
+
+    // 2. Fast L*-pruned 2-pigment LUT check (~0.008ms)
+    const b2 = best2PigScoreFast(lab);
+    if (difficulty === 'impossible') {
+      if (b2 > 90.0 && best) continue;
+    } else {
+      if (b2 > 94.0 && best) continue;
+    }
+
+    if (difficulty === 'impossible') {
+      if (loo <= 92.5 && b2 <= 89.0 && deepChecks < maxDeepChecks) {
+        deepChecks++;
+        const b6 = Math.max(b2, fastIntBeamScore(lab, 6, 5));
+        const b10 = b6 < 95.5 ? Math.max(b6, fastIntBeamScore(lab, 10, 6)) : b6;
+        const rank = b10 * 0.5 + b6 * 0.3 + b2 * 0.1 + loo * 0.1;
+        if (!best || rank < best.rank) {
+          best = { counts: new Float64Array(c), rank };
+        }
+        if (b6 <= 91.0 && b10 <= 95.5) break;
+        if (deepChecks >= maxDeepChecks) break;
+      } else if (!best || b2 * 0.5 + loo * 0.5 + 15 < best.rank) {
+        best = { counts: new Float64Array(c), rank: b2 * 0.5 + loo * 0.5 + 15 };
+      }
+    } else {
+      // Hard gates: best2Pig <= 93.5%, maxLeaveOneOut <= 95.5%, bestInt6 <= 95.5%
+      if (loo <= 95.5 && b2 <= 93.5 && deepChecks < maxDeepChecks) {
+        deepChecks++;
+        const b6 = Math.max(b2, fastIntBeamScore(lab, 6, 5));
+        const rank = b6 * 0.5 + b2 * 0.25 + loo * 0.25 + (b6 > 95.5 ? 10 : 0);
+        if (!best || rank < best.rank) {
+          best = { counts: new Float64Array(c), rank };
+        }
+        if (b6 <= 95.5) break;
+        if (deepChecks >= maxDeepChecks) break;
+      } else if (!best || b2 * 0.5 + loo * 0.5 + 15 < best.rank) {
+        best = { counts: new Float64Array(c), rank: b2 * 0.5 + loo * 0.5 + 15 };
+      }
+    }
+  }
+
+  if (!best) return null;
+  const recipe = arrayToAmounts(best.counts);
+  const playCheck = isPlayableRecipe(recipe, maxDabs);
+  if (!playCheck.playable) return null;
+
+  const color = mixPigments(recipe)!;
+  const oklch = colorToOKLCh(color);
+  return {
+    hex: color.toString({ format: 'hex', method: 'map' }),
+    recipe,
+    totalDabs: Math.round(sumCounts(best.counts) * 100) / 100,
+    distinctPigments: countDistinct(best.counts),
+    oklch,
+    color,
+    isFractional: playCheck.tossCount > 0,
+    tossCount: playCheck.tossCount,
+    vibe,
+    difficulty,
+  };
+}
+
 /**
  * Generates a reachable target color guaranteed to be mixable in <= maxDabs
  * using 2..4 distinct pigments, avoiding near-black/near-white extremes.
@@ -1044,10 +1479,16 @@ export function generateTargetColor(
       : optionsOrSeed;
 
   const vibe: StudioVibe = options.vibe && isStudioVibe(options.vibe) ? options.vibe : 'all';
+  const difficulty: EndlessDifficulty = isEndlessDifficulty(options.difficulty)
+    ? options.difficulty
+    : 'standard';
   const constraint = VIBE_CONSTRAINTS[vibe];
   const rng = options.seed !== undefined ? createRng(options.seed) : Math.random;
   const minDabs = Math.max(2, options.minDabs ?? 3);
-  const maxDabs = Math.min(MAX_CLASSIC_VOLUME, Math.max(minDabs, options.maxDabs ?? 8));
+  const maxDabs = Math.min(
+    MAX_CLASSIC_VOLUME,
+    Math.max(minDabs, options.maxDabs ?? (difficulty === 'standard' ? 8 : MAX_CLASSIC_VOLUME)),
+  );
   const minPigments = Math.max(2, options.minPigments ?? 2);
   const maxPigments = Math.min(4, Math.max(minPigments, options.maxPigments ?? 4));
   const minL = options.minLightness ?? constraint.minL;
@@ -1090,6 +1531,11 @@ export function generateTargetColor(
     }
     return true;
   };
+
+  if (difficulty === 'hard' || difficulty === 'impossible') {
+    const tiered = generateDifficultyTarget(vibe, difficulty, rng, maxDabs, matchesConstraints);
+    if (tiered) return tiered;
+  }
 
   let bestFallback: GeneratedTarget | null = null;
   let bestPenalty = Number.POSITIVE_INFINITY;

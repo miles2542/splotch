@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   COACHING_QUIPS,
+  ENDLESS_DIFFICULTIES,
   MAX_CLASSIC_VOLUME,
   MIN_TOSS_VOLUME,
   PALETTE,
@@ -27,6 +28,8 @@ import {
   hexToSRGB,
   isEmptyMix,
   isPerfectMatch,
+  isPlayableFractionalCounts,
+  isPlayableRecipe,
   isValidHexColor,
   mixPigments,
   mixPigmentsFastXYZ,
@@ -39,6 +42,7 @@ import {
   tossHalf,
   totalVolume,
   undo,
+  type EndlessDifficulty,
   type LabTuple,
 } from '../index';
 
@@ -648,5 +652,129 @@ describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 
     }
     expect(pastelSumL / 8).toBeGreaterThan(0.72);
     expect(nocturneSumL / 8).toBeLessThan(0.5);
+  });
+
+  it('enforces 0.5 pre-toss guard in isPlayableFractionalCounts & isPlayableRecipe and guarantees 100.0% optimal with knownRecipe', () => {
+    // 0.25 single pigment is playable: 1 dab -> tossHalf (0.5 >= 0.5) -> tossHalf (0.25)
+    const validQuarter = new Float64Array(PIGMENT_COUNT);
+    validQuarter[0] = 0.25;
+    expect(isPlayableFractionalCounts(validQuarter, MAX_CLASSIC_VOLUME)).toBe(true);
+
+    // 0.125 is NOT playable (would require tossing at 0.25 < 0.5 pre-toss floor)
+    const invalidEighth = new Float64Array(PIGMENT_COUNT);
+    invalidEighth[0] = 0.125;
+    expect(isPlayableFractionalCounts(invalidEighth, MAX_CLASSIC_VOLUME)).toBe(false);
+
+    // > maxDabs is rejected
+    const overflow = new Float64Array(PIGMENT_COUNT);
+    overflow[0] = 9;
+    overflow[1] = 1.5;
+    expect(isPlayableFractionalCounts(overflow, MAX_CLASSIC_VOLUME)).toBe(false);
+
+    // Complex 4-pigment fractional recipe with knownRecipe guarantees 100.0% (deltaE = 0.00)
+    const trickyRecipe = {
+      ...createEmptyAmounts(),
+      titanium_white: 5,
+      phthalo_blue: 0.25,
+      cadmium_red: 0.75,
+      yellow_ochre: 0.5,
+    };
+    expect(isPlayableRecipe(trickyRecipe, MAX_CLASSIC_VOLUME).playable).toBe(true);
+    const trickyHex = mixPigmentsToHex(trickyRecipe)!;
+
+    const solvedWithKnown = solveRecipe(trickyHex, {
+      maxDabs: 10,
+      knownRecipe: trickyRecipe,
+    });
+    expect(solvedWithKnown.score).toBe(100);
+    expect(solvedWithKnown.deltaE).toBe(0);
+    expect(isPlayableRecipe(solvedWithKnown.amounts, MAX_CLASSIC_VOLUME).playable).toBe(true);
+
+    // Unplayable knownRecipe (0.125) is safely ignored
+    const badKnown = {
+      ...createEmptyAmounts(),
+      titanium_white: 5,
+      mars_black: 0.125,
+    };
+    expect(isPlayableRecipe(badKnown, MAX_CLASSIC_VOLUME).playable).toBe(false);
+    const solvedIgnoringBad = solveRecipe(mixPigmentsToHex(badKnown)!, {
+      maxDabs: 10,
+      knownRecipe: badKnown,
+    });
+    expect(isPlayableRecipe(solvedIgnoringBad.amounts, MAX_CLASSIC_VOLUME).playable).toBe(true);
+  });
+
+  it('generates 100% playable Endless targets across all 3 tiers x 9 vibes with difficulty separation and <15ms avg latency', () => {
+    expect(ENDLESS_DIFFICULTIES.map((d) => d.id)).toEqual(['standard', 'hard', 'impossible']);
+
+    // Warm up lazy 2-pigment LUT before latency measurement
+    generateTargetColor({ seed: 1, vibe: 'all', difficulty: 'hard' });
+
+    const tiers: EndlessDifficulty[] = ['standard', 'hard', 'impossible'];
+    const samplesPerVibe = 6;
+    const avgMsByTier: Record<EndlessDifficulty, number> = { standard: 0, hard: 0, impossible: 0 };
+    const meanInt6ScoreByTier: Record<EndlessDifficulty, number> = {
+      standard: 0,
+      hard: 0,
+      impossible: 0,
+    };
+
+    for (const tier of tiers) {
+      let totalMs = 0;
+      let totalCount = 0;
+      let int6ScoreSum = 0;
+
+      for (const vibeDef of STUDIO_VIBES) {
+        for (let i = 0; i < samplesPerVibe; i++) {
+          const seed = 41001 + i * 271 + vibeDef.id.length * 37;
+          const t0 = performance.now();
+          const generated = generateTargetColor({
+            seed,
+            vibe: vibeDef.id,
+            difficulty: tier,
+            maxDabs: tier === 'standard' ? 8 : 10,
+          });
+          totalMs += performance.now() - t0;
+          totalCount++;
+
+          // 100% playability under exact 0.5 pre-toss / 0.25 post-toss engine rules
+          const play = isPlayableRecipe(generated.recipe, MAX_CLASSIC_VOLUME);
+          expect(play.playable, `tier=${tier} vibe=${vibeDef.id} seed=${seed}`).toBe(true);
+          expect(generated.hex).toMatch(/^#[0-9A-F]{6}$/);
+          if (tier !== 'standard') {
+            expect(generated.difficulty).toBe(tier);
+            expect(generated.distinctPigments).toBeGreaterThanOrEqual(3);
+          }
+
+          // Passing knownRecipe guarantees 100.0% Optimal
+          if (i === 0) {
+            const opt = solveRecipe(generated.hex, {
+              maxDabs: 10,
+              knownRecipe: generated.recipe,
+            });
+            expect(opt.score).toBe(100);
+            expect(opt.deltaE).toBe(0);
+          }
+
+          // Measure 6-dab integer solver ceiling to verify real difficulty separation
+          const int6 = solveRecipe(generated.hex, { maxDabs: 6, beamWidth: 8 });
+          int6ScoreSum += int6.score;
+        }
+      }
+
+      avgMsByTier[tier] = totalMs / totalCount;
+      meanInt6ScoreByTier[tier] = int6ScoreSum / totalCount;
+      expect(avgMsByTier[tier], `${tier} avg generation latency`).toBeLessThan(15);
+    }
+
+    // Difficulty separation: Standard easiest to approximate in 6 dabs, Hard harder, Impossible hardest
+    expect(meanInt6ScoreByTier.hard).toBeLessThan(meanInt6ScoreByTier.standard);
+    expect(meanInt6ScoreByTier.impossible).toBeLessThan(meanInt6ScoreByTier.hard);
+
+    console.info(
+      `[Difficulty Benchmark] 3 tiers x 9 vibes (${samplesPerVibe}/vibe) | ` +
+        `avgMs: std=${avgMsByTier.standard.toFixed(2)} hard=${avgMsByTier.hard.toFixed(2)} imp=${avgMsByTier.impossible.toFixed(2)} | ` +
+        `int6MeanScore: std=${meanInt6ScoreByTier.standard.toFixed(1)}% hard=${meanInt6ScoreByTier.hard.toFixed(1)}% imp=${meanInt6ScoreByTier.impossible.toFixed(1)}%`,
+    );
   });
 });
