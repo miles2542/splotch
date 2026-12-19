@@ -1298,7 +1298,36 @@ describe('SlabEngine', () => {
       expect(src).not.toMatch(/uCentroid|SURFACE_TENSION/i);
     }
     expect(compiledSources.some((src) => src.includes('uExpandAllowance'))).toBe(true);
+    expect(compiledSources.some((src) => src.includes('uFlatCheck'))).toBe(true);
     expect(compiledSources.every((src) => !src.includes('scoopW'))).toBe(true);
+    renderer.setFlatCheck(true);
+    renderer.render();
+    renderer.setFlatCheck(false);
     renderer.destroy();
+  });
+
+  it('tracks setFlatCheck state and avoids white-chalk accumulation in Canvas2D strokes', () => {
+    const { canvas, ctx2d } = createMock2DCanvas(320, 320);
+    const strokeColors: string[] = [];
+    const origStroke = ctx2d.stroke;
+    ctx2d.stroke = vi.fn(() => {
+      strokeColors.push(String(ctx2d.strokeStyle));
+      return origStroke();
+    });
+    const engine = new SlabEngine();
+    engine.mount(canvas, { surfaceColor: '#EFECE6', dpr: 2, autoResize: false });
+    engine.setTargetColor([100, 108, 82]);
+    engine.dropDab([100, 108, 82], 0.5, 0.5);
+    strokeColors.length = 0;
+    engine.strokeKnife(0.35, 0.5, 0.65, 0.5, 1.0);
+    expect(strokeColors.length).toBeGreaterThan(0);
+    expect(strokeColors.some((s) => s.includes('255, 255, 255'))).toBe(false);
+
+    expect(engine.isFlatCheckActive()).toBe(false);
+    engine.setFlatCheck(true);
+    expect(engine.isFlatCheckActive()).toBe(true);
+    engine.setFlatCheck(false);
+    expect(engine.isFlatCheckActive()).toBe(false);
+    engine.destroy();
   });
 });

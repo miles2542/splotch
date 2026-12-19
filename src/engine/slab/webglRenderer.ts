@@ -434,6 +434,7 @@ uniform float uCutAxis;     // 0.0 = vertical (X), 1.0 = horizontal (Y)
 uniform float uCutPos;      // cut coordinate in WebGL UV space [0, 1]
 uniform float uKeepSign;    // -1.0 = keep coord <= uCutPos, +1.0 = keep coord >= uCutPos
 uniform float uCutSeed;
+uniform float uFlatCheck;   // > 0.5 renders raw unlit pigment color with zero impasto shading/gloss
 
 out vec4 fragColor;
 
@@ -465,6 +466,9 @@ vec4 shadePaintAt(vec2 uv) {
   float alpha = smoothstep(0.42, 0.54, c.a);
   if (alpha <= 0.001) {
     return vec4(0.0);
+  }
+  if (uFlatCheck > 0.5) {
+    return vec4(clamp(c.rgb, 0.0, 1.0), alpha);
   }
 
   // Tighter 3x3 Sobel normal reconstruction for crisp heavy-body oil/acrylic impasto relief
@@ -591,7 +595,7 @@ void main() {
 
   vec4 paint = shadePaintAt(vUv);
   float shadowH = texture(uHeightTex, clamp(vUv + vec2(-0.005, 0.006), 0.0, 1.0)).r;
-  float contactShadow = (1.0 - paint.a) * smoothstep(0.06, 0.55, shadowH) * 0.11;
+  float contactShadow = uFlatCheck > 0.5 ? 0.0 : (1.0 - paint.a) * smoothstep(0.06, 0.55, shadowH) * 0.11;
   float outA = clamp(paint.a + (1.0 - paint.a) * contactShadow, 0.0, 1.0);
   if (outA <= 0.001) {
     fragColor = vec4(0.0, 0.0, 0.0, 0.0);
@@ -674,6 +678,7 @@ interface DisplayUniforms {
   cutPos: WebGLUniformLocation | null;
   keepSign: WebGLUniformLocation | null;
   cutSeed: WebGLUniformLocation | null;
+  flatCheck: WebGLUniformLocation | null;
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
@@ -790,6 +795,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
   private activeCutGlKeepSign = -1;
   private activeCutSeed = 0;
   private isEmptyFlag = true;
+  private flatCheckEnabled = false;
   private contextLost = false;
   private destroyed = false;
 
@@ -967,6 +973,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
       cutPos: gl.getUniformLocation(this.displayProg, 'uCutPos'),
       keepSign: gl.getUniformLocation(this.displayProg, 'uKeepSign'),
       cutSeed: gl.getUniformLocation(this.displayProg, 'uCutSeed'),
+      flatCheck: gl.getUniformLocation(this.displayProg, 'uFlatCheck'),
     };
 
     // Allocate tiny 32x32 RGBA8 FBO once for throttled homogeneity checks
@@ -1226,6 +1233,10 @@ export class WebGLSlabRenderer implements SlabRenderer {
 
   setEmptyHint(empty: boolean): void {
     this.isEmptyFlag = empty;
+  }
+
+  setFlatCheck(enabled: boolean): void {
+    this.flatCheckEnabled = Boolean(enabled);
   }
 
   getWebGLInfo(): WebGLCapabilitiesInfo {
@@ -1583,6 +1594,7 @@ export class WebGLSlabRenderer implements SlabRenderer {
     gl.uniform1f(loc.cutPos, this.activeCutGlPos);
     gl.uniform1f(loc.keepSign, this.activeCutGlKeepSign);
     gl.uniform1f(loc.cutSeed, this.activeCutSeed);
+    gl.uniform1f(loc.flatCheck, this.flatCheckEnabled ? 1.0 : 0.0);
 
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

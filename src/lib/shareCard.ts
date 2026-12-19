@@ -616,7 +616,9 @@ export async function renderShareCardPng(
   canvas.width = SHARE_CARD_EXPORT_WIDTH;
   canvas.height = SHARE_CARD_EXPORT_HEIGHT;
 
-  const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
+  const ctx =
+    (canvas.getContext('2d', { colorSpace: 'srgb' }) as CanvasRenderingContext2D | null) ??
+    canvas.getContext('2d');
   if (!ctx) {
     canvas.width = 0;
     canvas.height = 0;

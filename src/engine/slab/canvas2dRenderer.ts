@@ -46,7 +46,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
 
   private width = 300;
   private height = 300;
-  private dpr = 1;
   private surfaceRgb: [number, number, number] = [239, 236, 230];
   private activeCutProgress: number | null = null;
   private activeCutPlan: TossHalfCutPlan = { axis: 0, pos: 0.5, keepSign: -1 };
@@ -92,7 +91,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     const safeDpr = Math.max(1, Math.min(dpr, 2));
     const pixelW = Math.max(1, Math.round(cssWidth * safeDpr));
     const pixelH = Math.max(1, Math.round(cssHeight * safeDpr));
-    this.dpr = safeDpr;
 
     if (this.width === pixelW && this.height === pixelH) return;
 
@@ -123,6 +121,10 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
 
   setSurfaceColor(rgb: ReadonlyRgbTuple): void {
     this.surfaceRgb = [rgb[0], rgb[1], rgb[2]];
+  }
+
+  setFlatCheck(_enabled: boolean): void {
+    // Canvas2D keeps paintCanvas unlit pigment color after strokes.
   }
 
   dropDab(dab: DabPlacement): void {
@@ -194,9 +196,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
     const dist = Math.hypot(dx, dy);
     if (dist < 0.5) return;
 
-    const nx = -dy / dist;
-    const ny = dx / dist;
-
     const expandAllowance = Math.max(0, Math.min(1, params.expandAllowance ?? 1));
     const paintRgb = params.targetRgb ?? params.knifeLoadRgb;
 
@@ -206,8 +205,8 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
 
     if (paintRgb) {
       const pullAlpha = Math.max(
-        0.08,
-        Math.min(0.68, params.pullStrength * (0.3 + params.mixProgress * 0.7)),
+        0.12,
+        Math.min(0.74, params.pullStrength * (0.35 + params.mixProgress * 0.65)),
       );
       target.beginPath();
       target.moveTo(x0, y0);
@@ -217,22 +216,6 @@ export class Canvas2DSlabRenderer implements SlabRenderer {
         expandAllowance > 0.02 ? pullAlpha * Math.min(1, 0.35 + expandAllowance * 0.65) : pullAlpha,
       );
       target.lineWidth = bladePx;
-      target.lineCap = 'round';
-      target.stroke();
-    }
-
-    // Soft twin raised lateral impasto ridges along the rounded trowel blade edges
-    target.globalCompositeOperation = 'source-atop';
-    const edgeOffset = bladePx * 0.42;
-    for (const side of [-1, 1]) {
-      const ox = nx * edgeOffset * side;
-      const oy = ny * edgeOffset * side;
-
-      target.beginPath();
-      target.moveTo(x0 + ox, y0 + oy);
-      target.lineTo(x1 + ox, y1 + oy);
-      target.strokeStyle = side < 0 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.12)';
-      target.lineWidth = Math.max(1.5, 2.2 * this.dpr);
       target.lineCap = 'round';
       target.stroke();
     }

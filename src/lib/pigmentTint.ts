@@ -32,8 +32,8 @@ interface LoadedSpriteData {
 
 const HISTOGRAM_BINS = 1024;
 const DEFAULT_SPEC_STRENGTH = 0.32;
-export const TARGET_SWATCH_SHADOW_FLOOR = 0.68;
-export const TARGET_SWATCH_DARK_SHADOW_FLOOR = 0.72;
+export const TARGET_SWATCH_SHADOW_FLOOR = 0.78;
+export const TARGET_SWATCH_DARK_SHADOW_FLOOR = 0.8;
 
 const spriteDataCache = new Map<string, Promise<LoadedSpriteData>>();
 const tintedDataUrlCache = new Map<string, string>();
@@ -210,7 +210,12 @@ function loadSpriteData(url: string): Promise<LoadedSpriteData> {
         const height = img.naturalHeight || img.height;
         canvas.width = width;
         canvas.height = height;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const ctx =
+          (canvas.getContext('2d', {
+            willReadFrequently: true,
+            colorSpace: 'srgb',
+          }) as CanvasRenderingContext2D | null) ??
+          canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) {
           reject(new Error('2D canvas context unavailable for sprite tinting'));
           return;
@@ -279,7 +284,9 @@ export function tintStudioSprite(
       try {
         canvas.width = sprite.width;
         canvas.height = sprite.height;
-        const ctx = canvas.getContext('2d');
+        const ctx =
+          (canvas.getContext('2d', { colorSpace: 'srgb' }) as CanvasRenderingContext2D | null) ??
+          canvas.getContext('2d');
         if (!ctx) {
           throw new Error('2D canvas context unavailable for tinted output');
         }

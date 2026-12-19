@@ -225,6 +225,8 @@ export class SlabEngine {
   private rafId: number | null = null;
   private activeAnim: ActiveAnim | null = null;
   private pendingStrokes: KnifeStrokeParams[] = [];
+  private pendingManualConverge = 0;
+  private flatCheckActive = false;
   private dirty = false;
   private snapshots: SlabSnapshot[] = [];
   private swirlInvocation = 0;
@@ -256,6 +258,7 @@ export class SlabEngine {
     this.renderer = this.createRenderer(canvas, options);
     this.renderer?.resize(this.cssWidth, this.cssHeight, this.dpr);
     this.renderer?.setSurfaceColor(this.surfaceRgb);
+    this.renderer?.setFlatCheck?.(this.flatCheckActive);
     this.renderer?.render();
 
     if (options.autoResize !== false && typeof ResizeObserver !== 'undefined') {
@@ -643,7 +646,7 @@ export class SlabEngine {
       const isSwirl = this.activeAnim?.kind === 'swirl';
       const pullStrength = isSwirl
         ? clamp((0.30 + resolvedSpeed * 0.14) * safePressure, 0.30, 0.68)
-        : clamp((0.18 + resolvedSpeed * 0.11) * safePressure, 0.18, 0.56);
+        : clamp((0.24 + resolvedSpeed * 0.13) * safePressure, 0.24, 0.64);
       const strokeParams: KnifeStrokeParams = {
         x0: cx0,
         y0: cy0,
@@ -661,11 +664,35 @@ export class SlabEngine {
         expandAllowance: this.getCurrentExpandAllowance(),
       };
 
+      // Once every contrasting dab has been swept by the blade, fold the whole puddle smoothly
+      // toward the analytical K-M target (heightSmooth = 0 preserves carved impasto ridges).
+      let manualGlobalStep = 0;
+      if (!isSwirl && this.targetRgb && (contactWeight > 0 || inMassBounds)) {
+        let minContrastingSweep = 1;
+        for (const dab of this.dabs) {
+          if (dab.isContrasting && dab.mixedAmount < minContrastingSweep) {
+            minContrastingSweep = dab.mixedAmount;
+          }
+        }
+        if (minContrastingSweep >= 0.32) {
+          manualGlobalStep = clamp(dist * 0.58 * minContrastingSweep * safePressure, 0, 0.24);
+        }
+      }
+
       if (typeof requestAnimationFrame === 'function') {
         this.enqueueStroke(strokeParams);
+        if (manualGlobalStep > 0) {
+          this.pendingManualConverge = Math.min(
+            0.55,
+            1 - (1 - this.pendingManualConverge) * (1 - manualGlobalStep),
+          );
+        }
         this.requestFrame();
       } else {
         this.renderer.strokeKnife(strokeParams);
+        if (manualGlobalStep > 0 && this.targetRgb) {
+          this.renderer.applyFinishBlend(this.targetRgb, manualGlobalStep, 0);
+        }
         this.renderer.render();
       }
     }
@@ -678,14 +705,20 @@ export class SlabEngine {
   endStroke(): BlendState {
     this.flushPendingStrokes();
     this.resetKnifeLoad();
-    if (this.renderer && this.dirty) {
-      this.dirty = false;
-      this.renderer.render();
-    }
     if (this.renderer && this.totalVolume > VOLUME_EPSILON) {
       this.runSlabStatsSample(this.nowMs());
     }
     this.recomputeBlendState();
+    // If manual stirring reached blended homogeneity, seal residual perimeter streaks
+    // into exact analytical K-M color without smoothing carved impasto ridges.
+    if (this.renderer && this.blended && this.targetRgb) {
+      this.renderer.applyFinishBlend(this.targetRgb, 0.92, 0);
+      this.dirty = true;
+    }
+    if (this.renderer && this.dirty) {
+      this.dirty = false;
+      this.renderer.render();
+    }
     return this.getBlendState();
   }
 
@@ -985,6 +1018,7 @@ export class SlabEngine {
     this.cancelLoop();
     this.activeAnim = null;
     this.pendingStrokes.length = 0;
+    this.pendingManualConverge = 0;
     this.dabs = [];
     this.totalVolume = 0;
     this.dabSequence = 0;
@@ -1063,6 +1097,7 @@ export class SlabEngine {
     this.cancelLoop();
     this.activeAnim = null;
     this.pendingStrokes.length = 0;
+    this.pendingManualConverge = 0;
 
     this.dabs = snap.dabs.map((d) => ({
       ...d,
@@ -1160,6 +1195,20 @@ export class SlabEngine {
 
   isBlended(): boolean {
     return this.blended;
+  }
+
+  setFlatCheck(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.flatCheckActive === next) return;
+    this.flatCheckActive = next;
+    this.renderer?.setFlatCheck?.(next);
+    if (this.renderer) {
+      this.renderer.render();
+    }
+  }
+
+  isFlatCheckActive(): boolean {
+    return this.flatCheckActive;
   }
 
   getBlendState(): BlendState {
@@ -1486,11 +1535,17 @@ export class SlabEngine {
   }
 
   private flushPendingStrokes(): void {
-    if (!this.renderer || this.pendingStrokes.length === 0) return;
+    if (!this.renderer || (this.pendingStrokes.length === 0 && this.pendingManualConverge <= 0)) {
+      return;
+    }
     for (let i = 0; i < this.pendingStrokes.length; i++) {
       this.renderer.strokeKnife(this.pendingStrokes[i]);
     }
     this.pendingStrokes.length = 0;
+    if (this.pendingManualConverge > 1e-4 && this.targetRgb) {
+      this.renderer.applyFinishBlend(this.targetRgb, this.pendingManualConverge, 0);
+      this.pendingManualConverge = 0;
+    }
     this.dirty = true;
   }
 

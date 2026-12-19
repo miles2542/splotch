@@ -240,6 +240,8 @@ export interface SlabRenderer {
   restoreSnapshot?(snapshot: SlabRendererSnapshot): boolean;
   /** Hints whether the slab is currently empty so render() can fast-clear to transparent. */
   setEmptyHint?(empty: boolean): void;
+  /** Toggles flat unlit rendering (raw pigment RGB without impasto shading/specular) for Flat Check. */
+  setFlatCheck?(enabled: boolean): void;
   /** Returns WebGL2 / renderer diagnostic capabilities for bug reports. */
   getWebGLInfo?(): WebGLCapabilitiesInfo;
   clear(): void;
