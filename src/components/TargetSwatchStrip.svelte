@@ -13,6 +13,8 @@
     fullShakeKey?: number;
     flatCheckActive?: boolean;
     tourActive?: boolean;
+    busy?: boolean;
+    onNextEndless?: () => void;
     onInspectorOpenChange?: (open: boolean) => void;
   }
 
@@ -22,6 +24,8 @@
     fullShakeKey = 0,
     flatCheckActive = false,
     tourActive = false,
+    busy = false,
+    onNextEndless,
     onInspectorOpenChange,
   }: Props = $props();
 
@@ -108,6 +112,21 @@
   let lastTriggerEl: HTMLButtonElement | null = null;
   let wasTourActive = false;
   let lastNotifiedInspector = false;
+  let shufflePulse = $state(false);
+  let shufflePulseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function handleNextEndlessTap() {
+    if (busy || !onNextEndless) return;
+    audioBridge.onButtonTap();
+    closeInspector(false);
+    shufflePulse = true;
+    if (shufflePulseTimer) clearTimeout(shufflePulseTimer);
+    shufflePulseTimer = setTimeout(() => {
+      shufflePulse = false;
+      shufflePulseTimer = null;
+    }, 220);
+    onNextEndless();
+  }
 
   $effect(() => {
     const active = tourActive;
@@ -127,6 +146,7 @@
 
   onDestroy(() => {
     if (copyTimer) clearTimeout(copyTimer);
+    if (shufflePulseTimer) clearTimeout(shufflePulseTimer);
   });
 
   function toggleInspector(ev: MouseEvent) {
@@ -267,7 +287,7 @@
     </div>
   </button>
 
-  <!-- Right: Target Meta & 10-Pip Capacity Bar -->
+  <!-- Right: Target Meta, Title + Endless New Pill, & 10-Pip Capacity Bar -->
   <div class="min-w-0 flex-1">
     <div class="flex min-w-0 items-center gap-1.5">
       <span
@@ -304,18 +324,51 @@
       {/if}
     </div>
 
-    <button
-      type="button"
-      aria-haspopup="dialog"
-      aria-expanded={inspectorOpen}
-      aria-label="Inspect target color {target.colorName}"
-      class="press-pill block max-w-full rounded-md text-left"
-      onclick={toggleInspector}
-    >
-      <h1 class="truncate font-display text-[21px] font-black leading-tight tracking-[-0.015em]">
-        {target.colorName}
-      </h1>
-    </button>
+    <div class="mt-0.5 flex items-center justify-between gap-2">
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={inspectorOpen}
+        aria-label="Inspect target color {target.colorName}"
+        class="press-pill block min-w-0 flex-1 rounded-md text-left"
+        onclick={toggleInspector}
+      >
+        <h1 class="truncate font-display text-[20px] font-black leading-tight tracking-[-0.015em] sm:text-[21px]">
+          {target.colorName}
+        </h1>
+      </button>
+
+      {#if target.mode === 'endless' && onNextEndless}
+        <button
+          type="button"
+          data-next-endless-btn="true"
+          disabled={busy}
+          aria-label="Roll a new Endless color"
+          title="New Endless color"
+          class="tactile-btn hit-target-44 h-7 shrink-0 gap-1 rounded-full px-2.5 text-[11px] tracking-[-0.01em] sm:h-7.5 sm:px-3 sm:text-[11.5px]"
+          onclick={handleNextEndlessTap}
+        >
+          <svg
+            class="h-[13px] w-[13px] shrink-0 transition-transform duration-200 {shufflePulse ? 'translate-x-[1.5px] scale-110' : ''}"
+            style="transition-timing-function: var(--ease-out);"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m18 14 4 4-4 4" />
+            <path d="m18 2 4 4-4 4" />
+            <path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22" />
+            <path d="M2 6h1.972a4 4 0 0 1 3.6 2.2" />
+            <path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45" />
+          </svg>
+          <span class="whitespace-nowrap">New</span>
+        </button>
+      {/if}
+    </div>
 
     <!-- 10-Pip Dab Capacity Bar -->
     {#key fullShakeKey}

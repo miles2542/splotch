@@ -393,6 +393,38 @@
     logStudioEvent('mode_change', { mode, target: target.hex });
   }
 
+  function handleNextEndlessColor() {
+    if (
+      target.mode !== 'endless' ||
+      isFinishing ||
+      isReplayingOptimal ||
+      isAutoMixing ||
+      showStudioTour
+    ) {
+      return;
+    }
+    const prevHex = target.hex;
+    let next = createEndlessTarget(
+      undefined,
+      persisted.settings.endlessVibe,
+      persisted.settings.endlessDifficulty,
+    );
+    for (let attempt = 0; attempt < 3 && next.hex === prevHex; attempt++) {
+      next = createEndlessTarget(
+        undefined,
+        persisted.settings.endlessVibe,
+        persisted.settings.endlessDifficulty,
+      );
+    }
+    resetRound(next);
+    logStudioEvent('mode_change', {
+      mode: 'endless_next',
+      vibe: persisted.settings.endlessVibe,
+      difficulty: persisted.settings.endlessDifficulty,
+      target: next.hex,
+    });
+  }
+
   function handleSelectDifficulty(difficulty: EndlessDifficulty) {
     if (showStudioTour) {
       tourPreMix = null;
@@ -1059,6 +1091,8 @@
       {fullShakeKey}
       {flatCheckActive}
       tourActive={showStudioTour}
+      busy={isFinishing || isReplayingOptimal || isAutoMixing || showStudioTour}
+      onNextEndless={handleNextEndlessColor}
       onInspectorOpenChange={() => {
         if (showStudioTour) tourLayoutKey += 1;
       }}
