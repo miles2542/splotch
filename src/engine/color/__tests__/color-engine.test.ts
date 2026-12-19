@@ -138,8 +138,22 @@ describe('Kubelka-Munk pigment mixing & fast 38-band LUT', () => {
     const [L2] = colorToOKLCh(pastel);
 
     expect(L1).toBeGreaterThan(L0 + 0.1);
-    expect(L2).toBeGreaterThan(L1 + 0.1);
+    expect(L2).toBeGreaterThan(L1 + 0.08);
     expect(L2).toBeGreaterThan(0.75);
+  });
+
+  it('scales pigment concentration linearly by volume (physical diminishing marginal steps & preserved 0.25-dab nudges)', () => {
+    // 1:1 two-pigment mix stays identical when both factors are equal
+    const fiftyFifty = mixPigmentsToHex({ titanium_white: 1, mars_black: 1 })!;
+    expect(mixPigmentsToHex({ titanium_white: 3, mars_black: 3 })).toBe(fiftyFifty);
+
+    // Adding a 3rd dab of an existing pigment must shift LESS than adding the 2nd dab (linear physical mass, not f^2)
+    const base = mixPigments({ mars_black: 1, hansa_yellow: 1, ultramarine_blue: 1, titanium_white: 1 })!;
+    const plus1 = mixPigments({ mars_black: 1, hansa_yellow: 1, ultramarine_blue: 1, titanium_white: 2 })!;
+    const plus2 = mixPigments({ mars_black: 1, hansa_yellow: 1, ultramarine_blue: 1, titanium_white: 3 })!;
+    const jump1 = deltaE00(base, plus1);
+    const jump2 = deltaE00(plus1, plus2);
+    expect(jump2).toBeLessThan(jump1);
   });
 
   it('matches canonical spectral.mix() XYZ bit-for-bit on the fast 38-band K/S LUT', () => {
@@ -308,6 +322,15 @@ describe('CIEDE2000 reference vectors, scoring curve & OKLCH coaching', () => {
     if (coaching.callouts.length === 2) {
       expect(coaching.callouts[0].magnitude).toBeGreaterThanOrEqual(coaching.callouts[1].magnitude);
     }
+
+    // Muted olive near-misses (dE00 ~3.1-3.4) must never return silent empty callouts
+    const muted1 = getArtistCoaching('#5E6E4F', '#646C52');
+    const muted2 = getArtistCoaching('#5A674B', '#646C52');
+    expect(muted1.deltaE).toBeGreaterThan(1.5);
+    expect(muted1.callouts.length).toBeGreaterThan(0);
+    expect(muted2.deltaE).toBeGreaterThan(1.5);
+    expect(muted2.callouts.length).toBeGreaterThan(0);
+    expect(muted2.callouts[0].axis).toBe('lightness');
   });
 });
 

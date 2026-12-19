@@ -91,6 +91,18 @@ describe('Studio Coach Engine (learn.ts)', () => {
       expect(compass.hue.position).toBe(0);
       expect(compass.hue.status).toBe('on-target');
     });
+
+    it('never reports all 3 axes Spot on for muted near-misses with dE00 > 1.5', () => {
+      const c1 = computeColorCompass('#5E6E4F', '#646C52');
+      const c2 = computeColorCompass('#5A674B', '#646C52');
+      const anyActive = (c: ReturnType<typeof computeColorCompass>) =>
+        c.value.status !== 'on-target' ||
+        c.chroma.status !== 'on-target' ||
+        (!c.hue.isNeutral && c.hue.status !== 'on-target');
+      expect(anyActive(c1)).toBe(true);
+      expect(anyActive(c2)).toBe(true);
+      expect(c2.value.status).toBe('close');
+    });
   });
 
   describe('simulateRescueMoves', () => {

@@ -252,8 +252,11 @@ export function computeColorCompass(
   mixRgb: ColorInput,
   targetRgb: ColorInput,
 ): ColorCompassResult {
-  const mixOklch = rgbToOklch(mixRgb);
-  const targetOklch = rgbToOklch(targetRgb);
+  const mixXYZ = srgbToXYZ(resolveRgb(mixRgb));
+  const targetXYZ = srgbToXYZ(resolveRgb(targetRgb));
+  const mixOklch = xyzToOKLCh(mixXYZ);
+  const targetOklch = xyzToOKLCh(targetXYZ);
+  const deltaE = ciede2000(xyzToLab(mixXYZ), xyzToLab(targetXYZ));
 
   const [mixL, mixC, mixH] = mixOklch;
   const [targetL, targetC, targetH] = targetOklch;
@@ -362,6 +365,42 @@ export function computeColorCompass(
       delta: dHDeg,
       isNeutral: false,
     };
+  }
+
+  // Prevent all 3 axes reading "Spot on" on close/muted misses where ΔE00 > 1.5
+  if (
+    deltaE > 1.5 &&
+    valueStatus === 'on-target' &&
+    chromaStatus === 'on-target' &&
+    (isNeutral || hue.status === 'on-target')
+  ) {
+    const normL = absDL / 0.022;
+    const normC = absDC / 0.016;
+    const canHue = !isNeutral && mixC >= 0.012 && Math.abs(dHDeg) >= 2.5;
+    const normH = canHue ? dHOk / 0.012 : -1;
+
+    if (normL >= normC && normL >= normH && absDL > 1e-4) {
+      valueStatus = 'close';
+      valueLabel = dL < 0 ? 'A touch dark' : 'A touch light';
+      valueHint =
+        dL < 0
+          ? 'A small lift of Titanium White will bring it home.'
+          : 'A subtle touch of Umber or Black will settle the value.';
+    } else if (normH >= normC && normH > 0) {
+      hue = {
+        ...hue,
+        status: 'close',
+        label: dHDeg < 0 ? sector.negLabel : sector.posLabel,
+        hint: dHDeg < 0 ? sector.negHint : sector.posHint,
+      };
+    } else if (absDC > 1e-4) {
+      chromaStatus = 'close';
+      chromaLabel = dC < 0 ? 'Slightly muted' : 'Slightly vivid';
+      chromaHint =
+        dC < 0
+          ? 'Boost purity slightly with a clean primary dab.'
+          : 'Soften chroma slightly with Ochre or Umber.';
+    }
   }
 
   return {

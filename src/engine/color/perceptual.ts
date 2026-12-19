@@ -525,6 +525,44 @@ export function getArtistCoaching(
     });
   }
 
+  // Fallback for close/muted mixes where ΔE00 > 1.5 (e.g. CIEDE2000 G-factor tint amplification)
+  // yet all fixed OKLCH thresholds stayed silent: surface the dominant normalized drift axis.
+  if (callouts.length === 0) {
+    const normL = absDL / DL_TRIGGER;
+    const normC = absDC / DC_TRIGGER;
+    const canHue = Math.min(mixC, targetC) >= HUE_CHROMA_GATE && Math.abs(dHDeg) >= 2.5;
+    const normH = canHue ? dHOk / DH_TRIGGER : -1;
+
+    if (normL >= normC && normL >= normH && absDL > 1e-4) {
+      callouts.push({
+        axis: 'lightness',
+        severity: 'mild',
+        magnitude: absDL,
+        message:
+          dL < 0
+            ? 'A touch dark — brighten slightly with White or Yellow'
+            : 'A touch light — darken slightly with Umber or Mars Black',
+      });
+    } else if (normH >= normC && normH > 0) {
+      callouts.push({
+        axis: 'hue',
+        severity: 'mild',
+        magnitude: dHOk,
+        message: describeHueShift(targetH, dHDeg, false),
+      });
+    } else if (absDC > 1e-4) {
+      callouts.push({
+        axis: 'chroma',
+        severity: 'mild',
+        magnitude: absDC,
+        message:
+          dC < 0
+            ? 'Slightly dull — boost chroma with cleaner primaries'
+            : 'Slightly bright — tone down with a touch of Umber or Ochre',
+      });
+    }
+  }
+
   callouts.sort((a, b) => b.magnitude - a.magnitude);
 
   return {

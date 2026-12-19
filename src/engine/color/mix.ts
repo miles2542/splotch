@@ -31,8 +31,9 @@ export const PIGMENT_COLOR_LIST: readonly spectral.Color[] = PIGMENT_IDS.map(
 export const PIGMENT_KS = new Float64Array(PIGMENT_COUNT * SPECTRAL_BANDS);
 
 /**
- * Effective quadratic mixing weight per pigment matching spectral.js v3.0.0:
- * concentration = factor^2 * tintingStrength^2 * luminance.
+ * Effective linear-mass mixing weight per pigment:
+ * concentration = factor * tintingStrength^2 * luminance.
+ * Preserves 1:1 two-pigment calibration while keeping multi-dab and 0.25-dab scaling physical.
  */
 export const PIGMENT_WEIGHTS = new Float64Array(PIGMENT_COUNT);
 
@@ -76,7 +77,7 @@ function resolveAmounts(
 }
 
 /**
- * Canonical Kubelka-Munk pigment mix via spectral.js.
+ * Canonical 38-band linear-mass Kubelka-Munk pigment mix.
  * Returns null when total volume <= VOLUME_EPSILON (consistent with isEmptyMix).
  */
 export function mixPigments(
@@ -91,20 +92,35 @@ export function mixPigments(
   if (total <= VOLUME_EPSILON) return null;
 
   const minAmt = total * 1e-12;
-  const entries: [spectral.Color, number][] = [];
-  for (let i = 0; i < PIGMENT_COUNT; i++) {
-    const id = PIGMENT_IDS[i];
-    const amt = amounts[id] ?? 0;
+  const concs = new Float64Array(PIGMENT_COUNT);
+  let totalConc = 0;
+  let activeCount = 0;
+
+  for (let p = 0; p < PIGMENT_COUNT; p++) {
+    const amt = amounts[PIGMENT_IDS[p]] ?? 0;
     if (Number.isFinite(amt) && amt > minAmt) {
-      entries.push([PIGMENT_COLOR_LIST[i], amt]);
+      const c = amt * PIGMENT_WEIGHTS[p];
+      concs[p] = c;
+      totalConc += c;
+      activeCount++;
     }
   }
-  if (entries.length === 0) return null;
-  if (entries.length === 1) {
-    // Preserve exact spectral.mix([c, amt]) reflectance behavior.
-    return spectral.mix(entries[0]);
+  if (activeCount === 0 || totalConc <= 0) return null;
+
+  const invTotal = 1 / totalConc;
+  const R = new Array<number>(SPECTRAL_BANDS);
+  for (let i = 0; i < SPECTRAL_BANDS; i++) {
+    let ksMix = 0;
+    for (let p = 0; p < PIGMENT_COUNT; p++) {
+      const c = concs[p];
+      if (c > 0) {
+        ksMix += PIGMENT_KS[p * SPECTRAL_BANDS + i] * c;
+      }
+    }
+    const ks = ksMix * invTotal;
+    R[i] = 1 + ks - Math.sqrt(ks * ks + 2 * ks);
   }
-  return spectral.mix(...entries);
+  return new spectral.Color(R);
 }
 
 export function mixPigmentsToHex(
@@ -118,7 +134,7 @@ export function mixPigmentsToHex(
 const _conc = new Float64Array(PIGMENT_COUNT);
 
 /**
- * Fast precomputed 38-band K/S LUT mixer returning exact D65 XYZ matching spectral.mix().
+ * Fast precomputed 38-band linear-mass K/S LUT mixer returning exact D65 XYZ matching mixPigments().
  * `factors` is indexed in PALETTE order (length 9).
  */
 export function mixFactorsFastXYZ(
@@ -139,7 +155,7 @@ export function mixFactorsFastXYZ(
   for (let p = 0; p < PIGMENT_COUNT; p++) {
     const f = factors[p];
     if (Number.isFinite(f) && f > minFactor) {
-      const c = f * f * PIGMENT_WEIGHTS[p];
+      const c = f * PIGMENT_WEIGHTS[p];
       _conc[p] = c;
       totalConc += c;
       activeCount++;

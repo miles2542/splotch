@@ -1,6 +1,7 @@
 import spectral from 'spectral.js';
 import {
   PALETTE,
+  PIGMENT_COLOR_LIST,
   PIGMENT_COUNT,
   PIGMENT_IDS,
   PIGMENT_KS,
@@ -281,9 +282,18 @@ export function mixWithEngine(
   amounts: Readonly<Partial<PigmentAmounts>>,
 ): string | null {
   if (engine === 'quad_current') {
-    return mixPigmentsToHex(amounts)?.toUpperCase() ?? null;
+    const entries: [spectral.Color, number][] = [];
+    for (let i = 0; i < PIGMENT_COUNT; i++) {
+      const amt = amounts[PIGMENT_IDS[i]] ?? 0;
+      if (Number.isFinite(amt) && amt > 1e-6) {
+        entries.push([PIGMENT_COLOR_LIST[i], amt]);
+      }
+    }
+    if (entries.length === 0) return null;
+    const mixed = entries.length === 1 ? spectral.mix(entries[0]) : spectral.mix(...entries);
+    return mixed.toString({ format: 'hex', method: 'map' }).toUpperCase();
   }
-  return mixPigmentsLinearToHex(amounts);
+  return mixPigmentsToHex(amounts)?.toUpperCase() ?? null;
 }
 
 export function evaluateHexPair(hexA: string, hexB: string): { deltaE: number; score: number } {

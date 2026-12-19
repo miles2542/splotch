@@ -394,12 +394,12 @@ function computeSimplexSeeds(
     t = tNext;
   }
 
-  // Invert spectral.js quadratic weighting: alpha_i proportional to c_i^2 * w_i
+  // Invert linear-mass concentration weighting: alpha_i proportional to c_i * w_i
   const rawVolumes = new Float64Array(PIGMENT_COUNT);
   let sumVol = 0;
   for (let i = 0; i < PIGMENT_COUNT; i++) {
     if (alpha[i] > 1e-10) {
-      const vol = Math.sqrt(alpha[i] / PIGMENT_WEIGHTS[i]);
+      const vol = alpha[i] / PIGMENT_WEIGHTS[i];
       rawVolumes[i] = vol;
       sumVol += vol;
     }
@@ -671,7 +671,7 @@ export function solveRecipe(
 
     // 1) Continuous NNLS ratios quantized to 0.5-dab and 0.25-dab grids
     for (const scale of [2, 4]) {
-      const maxUnits = Math.min(scale === 2 ? 20 : 28, maxDabs * scale);
+      const maxUnits = Math.min(scale === 2 ? 20 : 32, maxDabs * scale);
       for (let units = scale + 1; units <= maxUnits; units++) {
         const apportioned = hamiltonApportion(rawVolumes, units);
         for (let i = 0; i < PIGMENT_COUNT; i++) {
@@ -684,12 +684,31 @@ export function solveRecipe(
     // 2) Toss-half workflow around top integer winner: halve base (0.5x or 0.25x) + add dominant dabs
     for (const halfScale of [0.5, 0.25]) {
       for (let dom = 0; dom < PIGMENT_COUNT; dom++) {
-        for (let add = 1; add <= 4; add++) {
+        for (let add = 1; add <= 5; add++) {
           for (let j = 0; j < PIGMENT_COUNT; j++) {
             trial[j] = intWinner.counts[j] * halfScale;
           }
           trial[dom] += add;
           tryFractional(trial);
+        }
+      }
+    }
+
+    // 2b) Delicate micro-tint pairs (0.25/0.5 accent + 2..9 dominant base) when drift remains > 1.2 dE00
+    if (bestFracDeltaE > 1.2) {
+      for (let base = 0; base < PIGMENT_COUNT; base++) {
+        if (intWinner.counts[base] <= 0 && rawVolumes[base] < 0.35) continue;
+        for (let acc = 0; acc < PIGMENT_COUNT; acc++) {
+          if (acc === base) continue;
+          for (const accAmt of [0.25, 0.5]) {
+            for (let j = 0; j < PIGMENT_COUNT; j++) trial[j] = 0;
+            trial[acc] = accAmt;
+            const maxBase = Math.min(9, Math.floor(maxDabs - accAmt));
+            for (let bAmt = 2; bAmt <= maxBase; bAmt++) {
+              trial[base] = bAmt;
+              tryFractional(trial);
+            }
+          }
         }
       }
     }
@@ -1304,8 +1323,8 @@ function sampleImpossibleCounts(vibe: StudioVibe, rng: () => number, maxDabs: nu
   const pool = constraint.preferredPigments;
   const c = new Float64Array(PIGMENT_COUNT);
   const isLightVibe = vibe === 'pastels' || vibe === 'summer' || vibe === 'spring';
-  const wantFrac = isLightVibe ? rng() < 0.85 : rng() < 0.55;
-  const nPig = rng() < 0.3 ? 3 : 4;
+  const wantFrac = isLightVibe ? rng() < 0.88 : rng() < 0.72;
+  const nPig = rng() < 0.18 ? 3 : 4;
 
   const chosen: number[] = [];
   chosen.push(constraint.bodyPigments[Math.floor(rng() * constraint.bodyPigments.length)]);
@@ -1323,7 +1342,7 @@ function sampleImpossibleCounts(vibe: StudioVibe, rng: () => number, maxDabs: nu
       c[chosen[2]] = [0.25, 0.5, 0.75, 1, 1.5][Math.floor(rng() * 5)];
       if (chosen[3] !== undefined) c[chosen[3]] = [0.25, 0.5, 1][Math.floor(rng() * 3)];
     } else {
-      // Mid/dark balanced 1-2 toss (avoids 0.25^2 vanishing against 8 dark dabs)
+      // Mid/dark balanced 1-2 toss fractional ratios
       c[chosen[0]] = [1.5, 2, 2.5, 3, 3.5][Math.floor(rng() * 5)];
       c[chosen[1]] = [0.5, 0.75, 1][Math.floor(rng() * 3)];
       c[chosen[2]] = [0.25, 0.5, 0.75, 1, 1.5][Math.floor(rng() * 5)];
@@ -1367,8 +1386,8 @@ function generateDifficultyTarget(
   matchesConstraints: (oklch: OKLChTuple) => boolean,
 ): GeneratedTarget | null {
   const xyz: [number, number, number] = [0, 0, 0];
-  const maxAttempts = difficulty === 'impossible' ? 220 : 180;
-  const maxDeepChecks = 4;
+  const maxAttempts = difficulty === 'impossible' ? 240 : 180;
+  const maxDeepChecks = difficulty === 'impossible' ? 7 : 4;
   let deepChecks = 0;
 
   let best: { counts: Float64Array; rank: number } | null = null;
@@ -1401,15 +1420,15 @@ function generateDifficultyTarget(
     }
 
     if (difficulty === 'impossible') {
-      if (loo <= 92.5 && b2 <= 89.0 && deepChecks < maxDeepChecks) {
+      if (loo <= 91.5 && b2 <= 88.5 && deepChecks < maxDeepChecks) {
         deepChecks++;
         const b6 = Math.max(b2, fastIntBeamScore(lab, 6, 5));
-        const b10 = b6 < 95.5 ? Math.max(b6, fastIntBeamScore(lab, 10, 6)) : b6;
-        const rank = b10 * 0.5 + b6 * 0.3 + b2 * 0.1 + loo * 0.1;
+        const b10 = b6 < 95.0 ? Math.max(b6, fastIntBeamScore(lab, 10, 6)) : b6;
+        const rank = b6 * 0.55 + b10 * 0.25 + b2 * 0.1 + loo * 0.1;
         if (!best || rank < best.rank) {
           best = { counts: new Float64Array(c), rank };
         }
-        if (b6 <= 91.0 && b10 <= 95.5) break;
+        if (b6 <= 89.5 && b10 <= 94.5) break;
         if (deepChecks >= maxDeepChecks) break;
       } else if (!best || b2 * 0.5 + loo * 0.5 + 15 < best.rank) {
         best = { counts: new Float64Array(c), rank: b2 * 0.5 + loo * 0.5 + 15 };
