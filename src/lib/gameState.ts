@@ -20,6 +20,7 @@ import { getNearestColorName } from './colorNames';
 
 export type GameMode = 'daily' | 'endless' | 'challenge' | 'custom';
 export type ThemeMode = 'light' | 'dark';
+export type LightMatMode = 'ceramic' | 'munsell_n5';
 export type DarkMatMode = 'munsell_n5' | 'dim_slate';
 export type Handedness = 'right' | 'left';
 
@@ -79,6 +80,7 @@ export interface SwatchbookEntry {
 
 export interface SplotchSettings {
   theme: ThemeMode;
+  lightMat: LightMatMode;
   darkMat: DarkMatMode;
   handedness: Handedness;
   muted: boolean;
@@ -297,6 +299,7 @@ export function createDefaultState(): PersistedSplotchState {
     version: 1,
     settings: {
       theme: 'light',
+      lightMat: 'ceramic',
       darkMat: 'munsell_n5',
       handedness: 'right',
       muted: false,
@@ -342,11 +345,22 @@ export function loadPersistedState(): PersistedSplotchState {
       ? rawSettings.endlessDifficulty
       : fallback.settings.endlessDifficulty;
 
+    const mergedLightMat: LightMatMode =
+      rawSettings.lightMat === 'munsell_n5' || rawSettings.lightMat === 'ceramic'
+        ? rawSettings.lightMat
+        : fallback.settings.lightMat;
+    const mergedDarkMat: DarkMatMode =
+      rawSettings.darkMat === 'dim_slate' || rawSettings.darkMat === 'munsell_n5'
+        ? rawSettings.darkMat
+        : fallback.settings.darkMat;
+
     return {
       version: 1,
       settings: {
         ...fallback.settings,
         ...rawSettings,
+        lightMat: mergedLightMat,
+        darkMat: mergedDarkMat,
         volume: mergedVolume,
         vibrationEnabled: mergedVibration,
         hasSeenTour: mergedHasSeenTour,
@@ -537,8 +551,12 @@ export function computeRolling7DayStats(
   };
 }
 
-export function getIslandSurfaceHex(theme: ThemeMode, darkMat: DarkMatMode): string {
-  if (theme === 'light') return '#EFECE6';
+export function getIslandSurfaceHex(
+  theme: ThemeMode,
+  darkMat: DarkMatMode,
+  lightMat: LightMatMode = 'ceramic',
+): string {
+  if (theme === 'light') return lightMat === 'munsell_n5' ? '#777777' : '#EFECE6';
   return darkMat === 'dim_slate' ? '#535353' : '#777777';
 }
 

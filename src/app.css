@@ -60,6 +60,15 @@
   --tray-bg: rgba(234, 228, 218, 0.45);
 }
 
+[data-theme='light'][data-light-mat='munsell_n5'] {
+  /* Munsell N5 ISO 3664 neutral mid-gray island inside warm Light chrome */
+  --island-mat: #777777;
+  --island-slab: #777777;
+  --island-ink: #F7F7F7;
+  --island-ink-muted: rgba(255, 255, 255, 0.82);
+  --island-hairline: rgba(255, 255, 255, 0.16);
+}
+
 [data-theme='dark'] {
   /* Dark mode — calm warm studio charcoal (never cool SaaS navy or #000000) */
   --studio-bg: #1B1A19;
@@ -808,6 +817,58 @@ a:focus-visible,
 }
 
 [data-theme='dark'] .auto-mix-pill {
+  border-color: rgba(255, 248, 238, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 0 #11100F,
+    0 8px 18px -4px rgba(0, 0, 0, 0.42);
+}
+
+/* Hold-to-peek Flat Check pill (zero-texture raw pigment comparison) */
+.flat-check-pill {
+  background-color: var(--btn-bg);
+  color: var(--btn-fg);
+  border: 1px solid var(--btn-border);
+  box-shadow:
+    inset 0 1px 0 var(--btn-sheen),
+    0 2px 0 var(--btn-ledge),
+    0 6px 16px -4px rgba(24, 20, 16, 0.22);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px) scale(0.92);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out),
+    background-color 120ms var(--ease-subtle),
+    color 120ms var(--ease-subtle),
+    visibility 0ms linear 160ms;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.flat-check-pill[data-visible='true'] {
+  opacity: 0.92;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out),
+    background-color 120ms var(--ease-subtle),
+    color 120ms var(--ease-subtle),
+    visibility 0ms linear 0ms;
+}
+
+.flat-check-pill[data-active='true'] {
+  opacity: 1;
+  background-color: var(--cta-bg);
+  color: var(--cta-fg);
+  border-color: var(--cta-border);
+  transform: translateY(1px) scale(0.97);
+}
+
+[data-theme='dark'] .flat-check-pill:not([data-active='true']) {
   border-color: rgba(255, 248, 238, 0.22);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.12),

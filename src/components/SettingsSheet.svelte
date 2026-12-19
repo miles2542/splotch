@@ -5,19 +5,20 @@
     formatBugReportText,
     type RuntimeDiagnosticsReport,
   } from '../lib/diagnostics';
-  import type { DarkMatMode, Handedness, ThemeMode } from '../lib/gameState';
+  import type { DarkMatMode, Handedness, LightMatMode, ThemeMode } from '../lib/gameState';
 
   export type SettingsTab = 'settings' | 'guide';
 
   interface Props {
     theme: ThemeMode;
+    lightMat?: LightMatMode;
     darkMat: DarkMatMode;
     handedness: Handedness;
     muted: boolean;
     volume: number;
     vibrationEnabled: boolean;
     initialTab?: SettingsTab;
-    onSelectGround: (theme: ThemeMode, darkMat?: DarkMatMode) => void;
+    onSelectGround: (theme: ThemeMode, darkMat?: DarkMatMode, lightMat?: LightMatMode) => void;
     onToggleHandedness: (hand: Handedness) => void;
     onToggleMuted: () => void;
     onChangeVolume: (volume: number) => void;
@@ -32,6 +33,7 @@
 
   let {
     theme,
+    lightMat = 'ceramic',
     darkMat,
     handedness,
     muted,
@@ -72,28 +74,44 @@
 
   const volumePct = $derived(Math.round(Math.min(Math.max(volume, 0), 1) * 100));
 
-  const activeGround = $derived<'light' | 'dark' | 'dim'>(
-    theme === 'light' ? 'light' : darkMat === 'dim_slate' ? 'dim' : 'dark',
+  const activeGround = $derived<'light_ceramic' | 'light_n5' | 'dark' | 'dim'>(
+    theme === 'light'
+      ? lightMat === 'munsell_n5'
+        ? 'light_n5'
+        : 'light_ceramic'
+      : darkMat === 'dim_slate'
+        ? 'dim'
+        : 'dark',
   );
 
   const groundOptions: {
-    id: 'light' | 'dark' | 'dim';
+    id: 'light_ceramic' | 'light_n5' | 'dark' | 'dim';
     label: string;
     subtitle: string;
     swatch: string;
     theme: ThemeMode;
+    lightMat?: LightMatMode;
     darkMat?: DarkMatMode;
   }[] = [
     {
-      id: 'light',
+      id: 'light_ceramic',
       label: 'Light',
       subtitle: 'Warm Paper',
       swatch: '#EFECE6',
       theme: 'light',
+      lightMat: 'ceramic',
+    },
+    {
+      id: 'light_n5',
+      label: 'Light · N5',
+      subtitle: 'Neutral Gray',
+      swatch: '#777777',
+      theme: 'light',
+      lightMat: 'munsell_n5',
     },
     {
       id: 'dark',
-      label: 'Dark',
+      label: 'Dark · N5',
       subtitle: 'Neutral Gray',
       swatch: '#777777',
       theme: 'dark',
@@ -438,40 +456,41 @@
               </span>
             </div>
 
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-2 gap-2">
               {#each groundOptions as opt (opt.id)}
                 {@const selected = activeGround === opt.id}
                 <button
                   type="button"
+                  data-ground-option={opt.id}
                   aria-pressed={selected}
-                  class="press-pill flex flex-col items-center gap-1.5 rounded-[16px] border px-2 py-2.5 text-center"
+                  class="press-pill flex items-center gap-2.5 rounded-[15px] border px-2.5 py-2 text-left"
                   style:background-color={selected
                     ? 'var(--studio-surface-muted)'
                     : 'var(--studio-surface)'}
                   style:border-color={selected ? 'var(--studio-ink)' : 'var(--studio-hairline)'}
                   onclick={() => {
                     audioBridge.onButtonTap();
-                    onSelectGround(opt.theme, opt.darkMat);
+                    onSelectGround(opt.theme, opt.darkMat, opt.lightMat);
                   }}
                 >
                   <span
-                    class="flex h-7 w-11 items-center justify-center rounded-[9px] border shadow-xs"
+                    class="flex h-7 w-9 shrink-0 items-center justify-center rounded-[8px] border shadow-xs"
                     style="background-color: {opt.swatch}; border-color: var(--studio-border);"
                   >
                     {#if selected}
                       <span
                         class="inline-flex h-4 w-4 items-center justify-center rounded-full text-[9.5px] font-black"
-                        style="background-color: {opt.id === 'light'
+                        style="background-color: {opt.id === 'light_ceramic'
                           ? '#2B2622'
-                          : '#FAF8F4'}; color: {opt.id === 'light' ? '#FAF8F4' : '#1C1A18'};"
+                          : '#FAF8F4'}; color: {opt.id === 'light_ceramic' ? '#FAF8F4' : '#1C1A18'};"
                       >
                         ✓
                       </span>
                     {/if}
                   </span>
-                  <div class="leading-tight">
-                    <div class="font-display text-[12.5px] font-black">{opt.label}</div>
-                    <div class="font-meta text-[10px] font-semibold opacity-60">{opt.subtitle}</div>
+                  <div class="min-w-0 leading-tight">
+                    <div class="truncate font-display text-[12.5px] font-black">{opt.label}</div>
+                    <div class="truncate font-meta text-[10px] font-semibold opacity-60">{opt.subtitle}</div>
                   </div>
                 </button>
               {/each}
@@ -897,7 +916,7 @@
               >
                 <span class="flex items-center gap-1.5 font-bold tabular-nums">
                   <span class="h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
-                  ΔE &lt; 1 · 99–100%
+                  ΔE ≤ 1 · 98–100%
                 </span>
                 <span class="text-right font-medium opacity-75">Virtually identical to the eye</span>
               </div>
@@ -907,7 +926,7 @@
               >
                 <span class="flex items-center gap-1.5 font-bold tabular-nums">
                   <span class="h-2.5 w-2.5 rounded-full bg-amber-500"></span>
-                  ΔE 1–2.5 · 94–98%
+                  ΔE 1–2.5 · 92–97%
                 </span>
                 <span class="text-right font-medium opacity-75">Close gallery match</span>
               </div>
@@ -917,7 +936,7 @@
               >
                 <span class="flex items-center gap-1.5 font-bold tabular-nums">
                   <span class="h-2.5 w-2.5 rounded-full bg-rose-500"></span>
-                  ΔE &gt; 5 · &lt; 82%
+                  ΔE &gt; 5 · &lt; 79%
                 </span>
                 <span class="text-right font-medium opacity-75">Clearly distinct</span>
               </div>
@@ -987,6 +1006,9 @@
                 <code>0.5</code> or <code>0.25</code> ratios.
               </li>
               <li>
+                <strong>Hold Flat</strong> in the slab corner to peek at raw unlit color without gloss.
+              </li>
+              <li>
                 <strong>Hold Undo</strong> to clear the entire slab in one move.
               </li>
             </ul>
@@ -995,9 +1017,8 @@
               style="background-color: var(--studio-surface); border-color: var(--studio-hairline);"
             >
               <strong class="font-display font-extrabold">Screen tip:</strong>
-              Pause <strong>Night Shift</strong>, <strong>True Tone</strong>, or
-              <strong>Eye Comfort</strong> while mixing so warm display tints don't skew blues and
-              neutrals.
+              Pause <strong>True Tone</strong>, <strong>Night Shift</strong>, or
+              <strong>Eye Comfort</strong> (and use <strong>Normal / sRGB</strong> instead of Vivid on Android) so display filters don't skew neutrals.
             </div>
           </article>
         </div>

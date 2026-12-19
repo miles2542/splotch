@@ -54,6 +54,7 @@
     type DarkMatMode,
     type GameMode,
     type Handedness,
+    type LightMatMode,
     type PersistedSplotchState,
     type ThemeMode,
   } from './lib/gameState';
@@ -93,6 +94,7 @@
   let showStudioTour = $state(false);
   let isFinishing = $state(false);
   let isAutoMixing = $state(false);
+  let flatCheckActive = $state(false);
   let autoMixKnifePose = $state<SwirlReplayFrame | null>(null);
   let isReplayingOptimal = $state(false);
   let replayKnifePose = $state<SwirlReplayFrame | null>(null);
@@ -154,7 +156,11 @@
   const canToss = $derived(isBlended && canTossHalf(mix));
   const belowTossMin = $derived(!isEmpty && isBlended && !canTossHalf(mix));
   const surfaceHex = $derived(
-    getIslandSurfaceHex(persisted.settings.theme, persisted.settings.darkMat),
+    getIslandSurfaceHex(
+      persisted.settings.theme,
+      persisted.settings.darkMat,
+      persisted.settings.lightMat,
+    ),
   );
   const todayDailyCompletion = $derived(persisted.dailyCompleted[todayKey] ?? null);
   const dailyDoneToday = $derived(Boolean(todayDailyCompletion));
@@ -201,6 +207,7 @@
   $effect(() => {
     if (typeof document === 'undefined') return;
     document.documentElement.dataset.theme = persisted.settings.theme;
+    document.documentElement.dataset.lightMat = persisted.settings.lightMat;
     document.documentElement.dataset.darkMat = persisted.settings.darkMat;
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
@@ -306,8 +313,16 @@
     syncBlendFromSlab();
   }
 
+  function setFlatCheck(active: boolean) {
+    const next = Boolean(active) && !isEmpty && !isReplayingOptimal && !isAutoMixing && !isFinishing;
+    if (flatCheckActive === next) return;
+    flatCheckActive = next;
+    slab.setFlatCheck(next);
+  }
+
   function resetRound(nextTarget: ActiveTarget) {
     clearPendingTimers();
+    setFlatCheck(false);
     didReplayOptimalSinceMix = false;
     isFinishing = false;
     isReplayingOptimal = false;
@@ -489,6 +504,7 @@
 
   function handleAutoMix() {
     if (!canAutoMix) return;
+    setFlatCheck(false);
     audioBridge.unlock();
     markOnboardingSeen();
     activeToast = null;
@@ -564,6 +580,7 @@
 
   function handleClearSlab() {
     if (isEmpty || isFinishing || isReplayingOptimal || isAutoMixing) return;
+    setFlatCheck(false);
     cancelQueuedDabs();
     audioBridge.unlock();
 
@@ -656,6 +673,7 @@
 
   function handleDone() {
     if (isEmpty || isFinishing || isReplayingOptimal || isAutoMixing) return;
+    setFlatCheck(false);
     cancelQueuedDabs();
     audioBridge.unlock();
     activeToast = null;
@@ -780,9 +798,20 @@
     );
   }
 
-  function handleSelectGround(theme: ThemeMode, darkMat?: DarkMatMode) {
-    updateSettings(darkMat ? { theme, darkMat } : { theme });
-    logStudioEvent('theme_change', { theme, darkMat: darkMat ?? persisted.settings.darkMat });
+  function handleSelectGround(
+    theme: ThemeMode,
+    darkMat?: DarkMatMode,
+    lightMat?: LightMatMode,
+  ) {
+    const patch: Partial<PersistedSplotchState['settings']> = { theme };
+    if (darkMat) patch.darkMat = darkMat;
+    if (lightMat) patch.lightMat = lightMat;
+    updateSettings(patch);
+    logStudioEvent('theme_change', {
+      theme,
+      lightMat: lightMat ?? persisted.settings.lightMat,
+      darkMat: darkMat ?? persisted.settings.darkMat,
+    });
   }
 
   function getDiagnosticsReport() {
@@ -905,7 +934,7 @@
     aria-label="Paint mixing area"
     class="color-island mx-3.5 mt-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[22px]"
   >
-    <TargetSwatchStrip {target} {volume} {fullShakeKey} />
+    <TargetSwatchStrip {target} {volume} {fullShakeKey} {flatCheckActive} />
     <MixingSlab
       {slab}
       {surfaceHex}
@@ -918,6 +947,7 @@
       {canAutoMix}
       {isAutoMixing}
       {autoMixKnifePose}
+      {flatCheckActive}
       {plopEvents}
       {tubeSqueezeEvent}
       onBlendedChange={(blended) => {
@@ -925,6 +955,7 @@
       }}
       onFirstInteraction={markOnboardingSeen}
       onAutoMix={handleAutoMix}
+      onFlatCheckChange={setFlatCheck}
     />
   </section>
 
@@ -1012,6 +1043,7 @@
 {#if showSettings}
   <SettingsSheet
     theme={persisted.settings.theme}
+    lightMat={persisted.settings.lightMat}
     darkMat={persisted.settings.darkMat}
     handedness={persisted.settings.handedness}
     muted={persisted.settings.muted}

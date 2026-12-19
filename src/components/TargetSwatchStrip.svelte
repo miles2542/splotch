@@ -11,9 +11,10 @@
     target: ActiveTarget;
     volume: number;
     fullShakeKey?: number;
+    flatCheckActive?: boolean;
   }
 
-  let { target, volume, fullShakeKey = 0 }: Props = $props();
+  let { target, volume, fullShakeKey = 0, flatCheckActive = false }: Props = $props();
 
   const SWATCH_SPEC_STRENGTH = 0.13;
 
@@ -190,27 +191,36 @@
 
 <div
   data-tour-target="top-studio"
-  class="relative z-[35] flex items-center gap-3 px-3 py-2.5 sm:gap-3.5 sm:px-3.5"
+  class="relative z-[35] flex items-center gap-2.5 px-3 py-2.5 sm:gap-3.5 sm:px-3.5"
   style="border-bottom: 1px solid var(--island-hairline); color: var(--island-ink);"
 >
-  <!-- Linear-Light Tinted Photographic Impasto Smear Swatch (tappable inspector trigger) -->
+  <!-- Linear-Light Tinted Photographic Impasto Smear Swatch (switches to flat hex during Flat Check) -->
   <button
     type="button"
     aria-label="Inspect target color {target.colorName} (HEX and OKLCH)"
     title="Tap to inspect color specs"
     aria-haspopup="dialog"
     aria-expanded={inspectorOpen}
-    class="press-pill relative h-[58px] w-[100px] shrink-0 rounded-[14px] p-0 sm:h-[60px] sm:w-[112px]"
+    class="press-pill relative h-[54px] w-[86px] shrink-0 rounded-[14px] p-0 sm:h-[60px] sm:w-[108px]"
     style="-webkit-touch-callout: none; user-select: none; -webkit-user-select: none;"
     oncontextmenu={preventContextMenu}
     onclick={toggleInspector}
   >
     <div
-      class="relative flex h-full w-full items-center justify-center drop-shadow-[0_2px_3px_rgba(0,0,0,0.18)]"
+      class="relative flex h-full w-full items-center justify-center {flatCheckActive
+        ? ''
+        : 'drop-shadow-[0_2px_3px_rgba(0,0,0,0.18)]'}"
       role="img"
       aria-label="Target swatch {target.colorName}"
     >
-      {#if tintedSwatchUrl}
+      {#if flatCheckActive}
+        <div
+          data-target-swatch-flat="true"
+          aria-hidden="true"
+          class="h-[46px] w-[82px] rounded-[12px] sm:h-[50px] sm:w-[100px]"
+          style="background-color: {target.hex};"
+        ></div>
+      {:else if tintedSwatchUrl}
         <img
           src={tintedSwatchUrl}
           alt=""
@@ -223,7 +233,7 @@
       {:else}
         <div
           aria-hidden="true"
-          class="h-[46px] w-[92px] rounded-[14px]"
+          class="h-[46px] w-[82px] rounded-[12px] sm:h-[50px] sm:w-[100px]"
           style="background-color: {target.hex};"
         ></div>
       {/if}
@@ -285,10 +295,10 @@
       <div
         class="mt-1.5 flex items-center gap-1.5 sm:gap-2 {fullShakeKey > 0 ? 'animate-tray-shake' : ''}"
       >
-        <div class="flex items-center gap-[3px] sm:gap-[3.5px]" aria-label="{formattedVolume} of 10 dabs used">
+        <div class="flex shrink-0 items-center gap-[2.5px] sm:gap-[3.5px]" aria-label="{formattedVolume} of 10 dabs used">
           {#each pips as fill, i (i)}
             <span
-              class="relative h-[8.5px] w-[8.5px] overflow-hidden rounded-full border-[1.5px] sm:h-[9px] sm:w-[9px]"
+              class="relative h-[8px] w-[8px] overflow-hidden rounded-full border-[1.5px] sm:h-[9px] sm:w-[9px]"
               style="border-color: var(--island-ink);"
             >
               <span
@@ -299,7 +309,7 @@
           {/each}
         </div>
         <span
-          class="min-w-[66px] whitespace-nowrap font-meta text-[11px] font-semibold tabular-nums sm:min-w-[74px] sm:text-[11.5px]"
+          class="shrink-0 whitespace-nowrap font-meta text-[10.5px] font-semibold tabular-nums sm:text-[11.5px]"
           style="color: var(--island-ink-muted);"
         >
           {formattedVolume} / {MAX_CLASSIC_VOLUME} dabs

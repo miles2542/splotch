@@ -143,9 +143,10 @@ describe('Splotch Studio UI Libs', () => {
     expect(text).not.toContain('Phthalo');
   });
 
-  it('unifies light-mode island surface hex to #EFECE6 and keeps dark mats neutral', () => {
+  it('unifies light-mode island surface hex to #EFECE6 by default and supports Light N5 neutral gray', () => {
     expect(getIslandSurfaceHex('light', 'munsell_n5')).toBe('#EFECE6');
     expect(getIslandSurfaceHex('light', 'dim_slate')).toBe('#EFECE6');
+    expect(getIslandSurfaceHex('light', 'munsell_n5', 'munsell_n5')).toBe('#777777');
     expect(getIslandSurfaceHex('dark', 'munsell_n5')).toBe('#777777');
     expect(getIslandSurfaceHex('dark', 'dim_slate')).toBe('#535353');
   });

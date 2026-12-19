@@ -37,11 +37,13 @@
     canAutoMix?: boolean;
     isAutoMixing?: boolean;
     autoMixKnifePose?: SwirlReplayFrame | null;
+    flatCheckActive?: boolean;
     plopEvents?: readonly SlabPlopEvent[];
     tubeSqueezeEvent?: SlabTubeSqueezeEvent | null;
     onBlendedChange: (isBlended: boolean) => void;
     onFirstInteraction: () => void;
     onAutoMix?: () => void;
+    onFlatCheckChange?: (active: boolean) => void;
     onSlabEl?: (el: HTMLDivElement | null) => void;
     onContextLost?: () => void;
     onContextRestored?: () => void;
@@ -59,11 +61,13 @@
     canAutoMix = false,
     isAutoMixing = false,
     autoMixKnifePose = null,
+    flatCheckActive = false,
     plopEvents = [],
     tubeSqueezeEvent = null,
     onBlendedChange,
     onFirstInteraction,
     onAutoMix,
+    onFlatCheckChange,
     onSlabEl,
     onContextLost,
     onContextRestored,
@@ -166,8 +170,54 @@
     return { x: handleX, y: handleY, tiltDeg, opacity };
   });
 
+  const canFlatCheck = $derived(!isEmpty && !isReplayingOptimal && !isAutoMixing);
+  let flatCheckPointerId: number | null = null;
+
+  function releaseFlatCheck() {
+    flatCheckPointerId = null;
+    if (flatCheckActive) {
+      onFlatCheckChange?.(false);
+    }
+  }
+
+  function handleFlatCheckDown(ev: PointerEvent) {
+    ev.stopPropagation();
+    if (!canFlatCheck) return;
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    flatCheckPointerId = ev.pointerId;
+    try {
+      (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    } catch {
+      // Ignore iOS Safari setPointerCapture errors on rapidly canceled touches.
+    }
+    audioBridge.unlock();
+    audioBridge.onHapticTick(6);
+    onFlatCheckChange?.(true);
+  }
+
+  function handleFlatCheckUp(ev: PointerEvent) {
+    ev.stopPropagation();
+    if (flatCheckPointerId === null || ev.pointerId === flatCheckPointerId) {
+      releaseFlatCheck();
+    }
+  }
+
+  function handleFlatCheckKeyDown(ev: KeyboardEvent) {
+    if (ev.key !== ' ' && ev.key !== 'Enter') return;
+    ev.preventDefault();
+    if (!ev.repeat && canFlatCheck) {
+      onFlatCheckChange?.(true);
+    }
+  }
+
+  function handleFlatCheckKeyUp(ev: KeyboardEvent) {
+    if (ev.key !== ' ' && ev.key !== 'Enter') return;
+    ev.preventDefault();
+    releaseFlatCheck();
+  }
+
   const showKnifeOverlay = $derived(
-    (isReplayingOptimal && automatedHandlePose !== null) || !isReplayingOptimal,
+    !flatCheckActive && ((isReplayingOptimal && automatedHandlePose !== null) || !isReplayingOptimal),
   );
   const displayKnifeX = $derived(automatedHandlePose ? automatedHandlePose.x : knifeX);
   const displayKnifeY = $derived(automatedHandlePose ? automatedHandlePose.y : knifeY);
@@ -376,7 +426,13 @@
   function handleVisibilityChange() {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       resetActivePointer();
+      releaseFlatCheck();
     }
+  }
+
+  function handleWindowBlur() {
+    resetActivePointer();
+    releaseFlatCheck();
   }
 
   // Knife outer pivot (rotates around handle grip at 0,0) and mirrored inner anchor alignment
@@ -406,7 +462,7 @@
   }
 </script>
 
-<svelte:window onblur={resetActivePointer} />
+<svelte:window onblur={handleWindowBlur} />
 <svelte:document onvisibilitychange={handleVisibilityChange} />
 
 <div
@@ -513,6 +569,38 @@
       −50% Tossed
     </div>
   {/if}
+
+  <!-- Hold-to-Peek Flat Check Floating Pill (opposite corner from knife/Auto-Mix) -->
+  <button
+    type="button"
+    data-flat-check-btn="true"
+    data-visible={canFlatCheck ? 'true' : 'false'}
+    data-active={flatCheckActive ? 'true' : 'false'}
+    aria-hidden={!canFlatCheck}
+    aria-pressed={flatCheckActive}
+    tabindex={canFlatCheck ? 0 : -1}
+    disabled={!canFlatCheck}
+    aria-label="Hold to view raw flat pigment color without gloss"
+    title="Hold for flat color check"
+    class="flat-check-pill absolute bottom-2.5 z-20 inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3 font-display text-[12px] font-extrabold whitespace-nowrap {handedness === 'left' ? 'right-2.5' : 'left-2.5'}"
+    style="-webkit-touch-callout: none; user-select: none; -webkit-user-select: none; touch-action: none;"
+    onpointerdown={handleFlatCheckDown}
+    onpointerup={handleFlatCheckUp}
+    onpointercancel={handleFlatCheckUp}
+    onlostpointercapture={handleFlatCheckUp}
+    onkeydown={handleFlatCheckKeyDown}
+    onkeyup={handleFlatCheckKeyUp}
+    onblur={releaseFlatCheck}
+    oncontextmenu={preventContextMenu}
+    onclick={(ev) => ev.stopPropagation()}
+  >
+    <span
+      class="inline-block h-3 w-3 shrink-0 rounded-full border border-current opacity-85"
+      style="background: linear-gradient(90deg, currentColor 50%, transparent 50%);"
+      aria-hidden="true"
+    ></span>
+    <span>{flatCheckActive ? 'Flat View' : 'Flat'}</span>
+  </button>
 
   <!-- Tactile Contextual Auto-Mix Floating Pill (mirrors knife hand corner) -->
   <button

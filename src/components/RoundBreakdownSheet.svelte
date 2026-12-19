@@ -610,21 +610,21 @@
       onscroll={handleBodyScroll}
       class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-3.5"
     >
-      <!-- 1. Compact Studio Header -->
-      <div class="flex items-center justify-between gap-2" data-sheet-handle>
-        <div class="flex min-w-0 items-center gap-2">
+      <!-- 1. Compact Studio Header (stacked eyebrow keeps full color name legible on narrow phones) -->
+      <div class="flex items-start justify-between gap-2" data-sheet-handle>
+        <div class="min-w-0 flex-1">
           <span
-            class="shrink-0 rounded-full border px-2.5 py-0.5 font-meta text-[10.5px] font-bold uppercase tracking-[0.06em] tabular-nums"
+            class="inline-block max-w-full truncate rounded-full border px-2 py-0.5 font-meta text-[9.5px] font-bold uppercase tracking-[0.06em] tabular-nums"
             style="background-color: var(--studio-surface-muted); border-color: var(--studio-hairline); color: var(--studio-ink-muted);"
           >
             {modePillLabel}
           </span>
-          <h2 class="truncate font-display text-[20px] font-black leading-tight tracking-[-0.015em] sm:text-[21px]">
+          <h2 class="mt-0.5 truncate font-display text-[20px] font-black leading-tight tracking-[-0.015em] sm:text-[21px]">
             {target.colorName}
           </h2>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1.5">
+        <div class="flex shrink-0 items-center gap-1.5 pt-0.5">
           <button
             type="button"
             data-testid="learn-open-btn"
@@ -666,37 +666,38 @@
         </div>
       </div>
 
-      <!-- 2. Zero-Gap Gallery Split-Swatch Hero (strictly neutral ceramic mat, zero center divider) -->
+      <!-- 2. Zero-Gap Gallery Split-Swatch Hero (target backing prevents subpixel pinch-zoom seams) -->
       <div
         class="mt-3 rounded-[20px] p-2"
         style="background-color: var(--island-mat); border: 1px solid var(--studio-hairline);"
       >
         <div
-          class="relative grid h-[126px] w-full grid-cols-2 overflow-hidden rounded-[13px] border sm:h-[134px]"
-          style="border-color: var(--studio-border);"
+          class="relative h-[126px] w-full overflow-hidden rounded-[13px] border sm:h-[134px]"
+          style="border-color: var(--studio-border); background-color: {targetHexUpper};"
         >
-          <!-- TARGET Half -->
-          <div class="relative h-full w-full" style="background-color: {targetHexUpper};">
-            <span
-              class="swatch-hex-pill absolute left-2 top-2 rounded-full px-2 py-0.5 font-meta text-[9.5px] font-extrabold uppercase tracking-[0.07em]"
-            >
-              Target
-            </span>
-            <button
-              type="button"
-              class="swatch-hex-pill press-pill absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-meta text-[10.5px] font-bold tracking-[0.03em] tabular-nums"
-              aria-label="Copy target hex {targetHexUpper}"
-              title="Tap to copy {targetHexUpper}"
-              onclick={() => handleCopyHex('target')}
-            >
-              <span>{copiedHexSide === 'target' ? 'Copied' : targetHexUpper}</span>
-            </button>
-          </div>
+          <!-- TARGET Half (full-width backing underneath) -->
+          <span
+            class="swatch-hex-pill pointer-events-none absolute left-2 top-2 z-10 rounded-full px-2 py-0.5 font-meta text-[9.5px] font-extrabold uppercase tracking-[0.07em]"
+          >
+            Target
+          </span>
+          <button
+            type="button"
+            class="swatch-hex-pill press-pill absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-meta text-[10.5px] font-bold tracking-[0.03em] tabular-nums"
+            aria-label="Copy target hex {targetHexUpper}"
+            title="Tap to copy {targetHexUpper}"
+            onclick={() => handleCopyHex('target')}
+          >
+            <span>{copiedHexSide === 'target' ? 'Copied' : targetHexUpper}</span>
+          </button>
 
-          <!-- YOURS Half (zero border/gap against TARGET) -->
-          <div class="relative h-full w-full" style="background-color: {mixHexUpper};">
+          <!-- YOURS Half (zero border/gap against TARGET, immune to subpixel zoom hairlines) -->
+          <div
+            class="absolute inset-y-0 right-0 w-1/2"
+            style="background-color: {mixHexUpper};"
+          >
             <span
-              class="swatch-hex-pill absolute right-2 top-2 rounded-full px-2 py-0.5 font-meta text-[9.5px] font-extrabold uppercase tracking-[0.07em]"
+              class="swatch-hex-pill pointer-events-none absolute right-2 top-2 rounded-full px-2 py-0.5 font-meta text-[9.5px] font-extrabold uppercase tracking-[0.07em]"
             >
               Yours
             </span>
@@ -848,15 +849,15 @@
           style="border-color: var(--studio-hairline); background-color: color-mix(in srgb, var(--studio-surface-muted) 42%, var(--studio-surface));"
         >
           <div class="flex items-center justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-1.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <span
-                class="font-meta text-[10.5px] font-bold uppercase tracking-[0.07em]"
+                class="whitespace-nowrap font-meta text-[10.5px] font-bold uppercase tracking-[0.07em]"
                 style="color: var(--studio-ink-muted);"
               >
                 Studio Optimal
               </span>
               <span
-                class="font-meta text-[11px] font-bold tabular-nums"
+                class="whitespace-nowrap font-meta text-[11px] font-bold tabular-nums"
                 style="color: var(--studio-ink-muted);"
               >
                 · {optimal.score.toFixed(1)}%

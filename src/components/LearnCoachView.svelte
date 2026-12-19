@@ -266,24 +266,22 @@
       data-testid="learn-pinned-swatch"
     >
       <div
-        class="grid h-[54px] w-full grid-cols-2 overflow-hidden rounded-[11px] border"
-        style="border-color: var(--studio-border);"
+        class="relative h-[54px] w-full overflow-hidden rounded-[11px] border"
+        style="border-color: var(--studio-border); background-color: {targetHexUpper};"
       >
-        <div class="relative h-full w-full" style="background-color: {targetHexUpper};">
-          <span
-            class="swatch-hex-pill absolute left-2 top-1.5 rounded-full px-2 py-0.5 font-meta text-[9px] font-extrabold uppercase tracking-[0.07em]"
-          >
-            Target
-          </span>
-        </div>
+        <span
+          class="swatch-hex-pill pointer-events-none absolute left-2 top-1.5 z-10 rounded-full px-2 py-0.5 font-meta text-[9px] font-extrabold uppercase tracking-[0.07em]"
+        >
+          Target
+        </span>
         <div
-          class="relative h-full w-full transition-[background-color] duration-200"
+          class="absolute inset-y-0 right-0 w-1/2 transition-[background-color] duration-200"
           data-testid="learn-sandbox-swatch"
           data-hex={liveHex}
           style="background-color: {liveHex};"
         >
           <span
-            class="swatch-hex-pill absolute right-2 top-1.5 rounded-full px-2 py-0.5 font-meta text-[9px] font-extrabold uppercase tracking-[0.07em]"
+            class="swatch-hex-pill pointer-events-none absolute right-2 top-1.5 rounded-full px-2 py-0.5 font-meta text-[9px] font-extrabold uppercase tracking-[0.07em]"
           >
             {isSandboxModified ? 'Sandbox' : 'Your Mix'}
           </span>
