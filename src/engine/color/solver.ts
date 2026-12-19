@@ -1318,63 +1318,75 @@ function sampleHardCounts(vibe: StudioVibe, rng: () => number, maxDabs: number):
   return c;
 }
 
-function sampleImpossibleCounts(vibe: StudioVibe, rng: () => number, maxDabs: number): Float64Array | null {
+type LightnessBand = 'dark' | 'mid' | 'light';
+
+function sampleImpossibleCounts(
+  vibe: StudioVibe,
+  rng: () => number,
+  maxDabs: number,
+  band?: LightnessBand,
+): Float64Array | null {
   const constraint = VIBE_CONSTRAINTS[vibe];
   const pool = constraint.preferredPigments;
   const c = new Float64Array(PIGMENT_COUNT);
-  const isLightVibe = vibe === 'pastels' || vibe === 'summer' || vibe === 'spring';
-  const wantFrac = isLightVibe ? rng() < 0.88 : rng() < 0.72;
-  const nPig = rng() < 0.18 ? 3 : 4;
+  const isLightVibe = vibe === 'pastels' || vibe === 'summer' || vibe === 'spring' || band === 'light';
+  const nPig = rng() < 0.08 ? 3 : 4;
+
+  const bodyPool =
+    band === 'dark'
+      ? [4, 5, 6, 7, 8, 3]
+      : band === 'light'
+        ? [0, 0, 0, 2, 3]
+        : band === 'mid'
+          ? [2, 3, 4, 5, 6, 7, 8]
+          : constraint.bodyPigments;
 
   const chosen: number[] = [];
-  chosen.push(constraint.bodyPigments[Math.floor(rng() * constraint.bodyPigments.length)]);
+  chosen.push(bodyPool[Math.floor(rng() * bodyPool.length)]);
   let guard = 0;
   while (chosen.length < nPig && guard++ < 30) {
-    const p = rng() < 0.88 ? pool[Math.floor(rng() * pool.length)] : Math.floor(rng() * PIGMENT_COUNT);
+    // Give the 0.25 micro-accent (slot 1) a higher chance to pull a contrasting pigment
+    // outside the vibe's core pool so dark/earth vibes also get subtle undertones.
+    const outsideChance = chosen.length === 1 ? 0.35 : 0.15;
+    let p =
+      rng() >= outsideChance
+        ? pool[Math.floor(rng() * pool.length)]
+        : Math.floor(rng() * PIGMENT_COUNT);
+    if (band === 'dark' && p === 0 && rng() < 0.8) {
+      p = [1, 3, 4, 5, 6, 7, 8][Math.floor(rng() * 7)];
+    }
     if (!chosen.includes(p)) chosen.push(p);
   }
   if (chosen.length < 3) return null;
 
-  if (wantFrac) {
-    if (isLightVibe && rng() < 0.6) {
-      c[chosen[0]] = 4 + Math.floor(rng() * 5); // 4..8
-      c[chosen[1]] = 0.25;
-      c[chosen[2]] = [0.25, 0.5, 0.75, 1, 1.5][Math.floor(rng() * 5)];
-      if (chosen[3] !== undefined) c[chosen[3]] = [0.25, 0.5, 1][Math.floor(rng() * 3)];
-    } else {
-      // Mid/dark balanced 1-2 toss fractional ratios
-      c[chosen[0]] = [1.5, 2, 2.5, 3, 3.5][Math.floor(rng() * 5)];
-      c[chosen[1]] = [0.5, 0.75, 1][Math.floor(rng() * 3)];
-      c[chosen[2]] = [0.25, 0.5, 0.75, 1, 1.5][Math.floor(rng() * 5)];
-      if (chosen[3] !== undefined) c[chosen[3]] = [0.5, 0.75, 1, 1.5][Math.floor(rng() * 4)];
+  // 100% fractional 1-2 toss recipes: under linear-mass K-M, 0.25-dab accents shift
+  // hue/value meaningfully (2-6 dE00) while staying unreachable via integer <=10 mixes.
+  if (isLightVibe || rng() < 0.65) {
+    c[chosen[0]] = (isLightVibe ? 4 : 3) + Math.floor(rng() * 5); // 4..8 light, 3..7 mid/dark
+    c[chosen[1]] = 0.25;
+    c[chosen[2]] = [0.25, 0.5, 0.75, 1.25, 1.5][Math.floor(rng() * 5)];
+    if (chosen[3] !== undefined) {
+      c[chosen[3]] = [0.25, 0.5, 0.75, 1][Math.floor(rng() * 4)];
     }
-    if (sumCounts(c) > maxDabs + VOLUME_EPSILON) return null;
-    let hasFrac = false;
-    for (let i = 0; i < PIGMENT_COUNT; i++) {
-      if (c[i] > 0 && Math.abs(c[i] - Math.round(c[i])) > 1e-3) {
-        hasFrac = true;
-        break;
-      }
+  } else {
+    // Split-body 4-pigment 2-toss (e.g. 3.5 + 1.5 + 0.75 + 0.25)
+    c[chosen[0]] = [2.5, 3, 3.5, 4, 4.5][Math.floor(rng() * 5)];
+    c[chosen[1]] = [1, 1.5, 2, 2.5][Math.floor(rng() * 4)];
+    c[chosen[2]] = 0.25;
+    if (chosen[3] !== undefined) {
+      c[chosen[3]] = [0.25, 0.5, 0.75][Math.floor(rng() * 3)];
     }
-    if (!hasFrac) return null;
-    if (!isPlayableRecipe(arrayToAmounts(c), maxDabs).playable) return null;
-    return c;
   }
-
-  const cap = Math.min(maxDabs, MAX_CLASSIC_VOLUME);
-  const low = Math.min(8, cap);
-  const totalDabs = low + Math.floor(rng() * (cap - low + 1));
-  for (const p of chosen) c[p] = 1;
-  let rem = totalDabs - chosen.length;
-  while (rem > 0) {
-    c[chosen[Math.floor(rng() * chosen.length)]] += 1;
-    rem--;
-  }
-  let gVal = 0;
+  if (sumCounts(c) > maxDabs + VOLUME_EPSILON) return null;
+  let hasFrac = false;
   for (let i = 0; i < PIGMENT_COUNT; i++) {
-    if (c[i] > 0) gVal = gVal === 0 ? c[i] : gcd(gVal, c[i]);
+    if (c[i] > 0 && Math.abs(c[i] - Math.round(c[i])) > 1e-3) {
+      hasFrac = true;
+      break;
+    }
   }
-  if (gVal > 1) return null;
+  if (!hasFrac) return null;
+  if (!isPlayableRecipe(arrayToAmounts(c), maxDabs).playable) return null;
   return c;
 }
 
@@ -1386,21 +1398,44 @@ function generateDifficultyTarget(
   matchesConstraints: (oklch: OKLChTuple) => boolean,
 ): GeneratedTarget | null {
   const xyz: [number, number, number] = [0, 0, 0];
-  const maxAttempts = difficulty === 'impossible' ? 240 : 180;
-  const maxDeepChecks = difficulty === 'impossible' ? 7 : 4;
+  const maxAttempts = difficulty === 'impossible' ? 220 : 180;
+  const maxDeepChecks = difficulty === 'impossible' ? 6 : 4;
   let deepChecks = 0;
+
+  // Stratify Impossible 'all' across dark / mid / light bands so it doesn't skew purely pastel
+  let band: LightnessBand | undefined;
+  let bandMinL = 0;
+  let bandMaxL = 1;
+  if (difficulty === 'impossible' && vibe === 'all') {
+    const r = rng();
+    if (r < 0.34) {
+      band = 'dark';
+      bandMinL = 0.28;
+      bandMaxL = 0.52;
+    } else if (r < 0.68) {
+      band = 'mid';
+      bandMinL = 0.5;
+      bandMaxL = 0.71;
+    } else {
+      band = 'light';
+      bandMinL = 0.69;
+      bandMaxL = 0.89;
+    }
+  }
 
   let best: { counts: Float64Array; rank: number } | null = null;
 
   for (let a = 0; a < maxAttempts; a++) {
     const c =
       difficulty === 'impossible'
-        ? sampleImpossibleCounts(vibe, rng, maxDabs)
+        ? sampleImpossibleCounts(vibe, rng, maxDabs, band)
         : sampleHardCounts(vibe, rng, maxDabs);
     if (!c) continue;
     const res = mixFactorsFastXYZ(c, xyz);
     if (!res) continue;
-    if (!matchesConstraints(xyzToOKLCh(res))) continue;
+    const oklch = xyzToOKLCh(res);
+    if (!matchesConstraints(oklch)) continue;
+    if (band && (oklch[0] < bandMinL || oklch[0] > bandMaxL)) continue;
 
     const lab = xyzToLab(res);
     // 1. Ultra-fast LOO check first (~0.005ms)
@@ -1423,12 +1458,12 @@ function generateDifficultyTarget(
       if (loo <= 91.5 && b2 <= 88.5 && deepChecks < maxDeepChecks) {
         deepChecks++;
         const b6 = Math.max(b2, fastIntBeamScore(lab, 6, 5));
-        const b10 = b6 < 95.0 ? Math.max(b6, fastIntBeamScore(lab, 10, 6)) : b6;
-        const rank = b6 * 0.55 + b10 * 0.25 + b2 * 0.1 + loo * 0.1;
+        const b10 = b6 < 96.5 ? Math.max(b6, fastIntBeamScore(lab, 10, 6)) : b6;
+        const rank = b10 * 0.5 + b6 * 0.3 + b2 * 0.1 + loo * 0.1;
         if (!best || rank < best.rank) {
           best = { counts: new Float64Array(c), rank };
         }
-        if (b6 <= 89.5 && b10 <= 94.5) break;
+        if (b6 <= 88.0 && b10 <= 94.0) break;
         if (deepChecks >= maxDeepChecks) break;
       } else if (!best || b2 * 0.5 + loo * 0.5 + 15 < best.rank) {
         best = { counts: new Float64Array(c), rank: b2 * 0.5 + loo * 0.5 + 15 };

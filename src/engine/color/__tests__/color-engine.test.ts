@@ -768,6 +768,10 @@ describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 
             expect(generated.difficulty).toBe(tier);
             expect(generated.distinctPigments).toBeGreaterThanOrEqual(3);
           }
+          if (tier === 'impossible') {
+            expect(generated.isFractional).toBe(true);
+            expect(generated.tossCount ?? 0).toBeGreaterThanOrEqual(1);
+          }
 
           // Passing knownRecipe guarantees 100.0% Optimal
           if (i === 0) {
@@ -793,6 +797,14 @@ describe('Adversarial edge cases: multi-tossHalf, hex validation, determinism & 
     // Difficulty separation: Standard easiest to approximate in 6 dabs, Hard harder, Impossible hardest
     expect(meanInt6ScoreByTier.hard).toBeLessThan(meanInt6ScoreByTier.standard);
     expect(meanInt6ScoreByTier.impossible).toBeLessThan(meanInt6ScoreByTier.hard);
+
+    // Impossible 'all' must span dark, mid, and light targets instead of clustering in pastels
+    const impAllL = Array.from({ length: 18 }, (_, idx) =>
+      generateTargetColor({ seed: 91001 + idx * 197, vibe: 'all', difficulty: 'impossible' }).oklch[0],
+    );
+    expect(impAllL.some((L) => L < 0.52)).toBe(true);
+    expect(impAllL.some((L) => L >= 0.5 && L <= 0.71)).toBe(true);
+    expect(impAllL.some((L) => L > 0.69)).toBe(true);
 
     console.info(
       `[Difficulty Benchmark] 3 tiers x 9 vibes (${samplesPerVibe}/vibe) | ` +
