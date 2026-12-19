@@ -148,13 +148,13 @@
 
   const shareUrl = $derived(
     typeof window !== 'undefined'
-      ? buildChallengeUrl(`${window.location.origin}${window.location.pathname}`, {
+      ? buildChallengeUrl(`${window.location.origin}/`, {
           hex: target.hex,
           by: playerName || undefined,
           score: coaching.score,
           dabs: dabsUsed,
         })
-      : 'https://splotch.app',
+      : 'https://splotch.weecee.dpdns.org/',
   );
 
   const shareInput = $derived<ShareCardInput>({
@@ -520,19 +520,21 @@
 
   async function handleChallengeFriend() {
     audioBridge.onButtonTap();
-    const msg = `Can you beat my ${coaching.score.toFixed(1)}% match on ${target.colorName}?\n${shareUrl}`;
+    const prompt = `Can you beat my ${coaching.score.toFixed(1)}% match on ${target.colorName}?`;
+    const copyMsg = `${prompt}\n${shareUrl}`;
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
           title: `Splotch Challenge · ${target.colorName}`,
-          text: msg,
+          text: prompt,
+          url: shareUrl,
         });
         return;
       } catch (err) {
         if ((err as DOMException)?.name === 'AbortError') return;
       }
     }
-    const ok = await copyTextSafe(msg);
+    const ok = await copyTextSafe(copyMsg);
     challengeFeedback = ok ? 'Copied!' : 'Failed';
     if (ok) onNotify?.('Challenge link copied!');
     if (challengeTimer) clearTimeout(challengeTimer);
