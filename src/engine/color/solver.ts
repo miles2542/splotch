@@ -684,7 +684,7 @@ export function solveRecipe(
     // 2) Toss-half workflow around top integer winner: halve base (0.5x or 0.25x) + add dominant dabs
     for (const halfScale of [0.5, 0.25]) {
       for (let dom = 0; dom < PIGMENT_COUNT; dom++) {
-        for (let add = 1; add <= 5; add++) {
+        for (let add = 1; add <= 4; add++) {
           for (let j = 0; j < PIGMENT_COUNT; j++) {
             trial[j] = intWinner.counts[j] * halfScale;
           }
@@ -694,8 +694,8 @@ export function solveRecipe(
       }
     }
 
-    // 2b) Delicate micro-tint pairs (0.25/0.5 accent + 2..9 dominant base) when drift remains > 1.2 dE00
-    if (bestFracDeltaE > 1.2) {
+    // 2b) Delicate micro-tint pairs (0.25/0.5 accent + 2..9 dominant base) when 1-2 pigment integer winner still has > 1.8 dE00 drift
+    if (bestFracDeltaE > 1.8 && intWinner.distinct <= 2) {
       for (let base = 0; base < PIGMENT_COUNT; base++) {
         if (intWinner.counts[base] <= 0 && rawVolumes[base] < 0.35) continue;
         for (let acc = 0; acc < PIGMENT_COUNT; acc++) {
@@ -1671,9 +1671,20 @@ export function generateTargetColor(
       const distinct = countDistinct(counts);
       if (distinct < minPigments || totalVol > maxDabs + 1e-6) continue;
 
+      const fastXyz = mixFactorsFastXYZ(counts, _tmpXYZ);
+      if (!fastXyz) continue;
+      const oklch = xyzToOKLCh(fastXyz);
+      const accepted = matchesConstraints(oklch);
+      const penalty =
+        accepted || vibe === 'all'
+          ? 0
+          : computeVibePenalty(oklch, minL, maxL, constraint, options.targetHueRange);
+      if (!accepted && bestFallback && vibe !== 'all' && penalty >= bestPenalty) {
+        continue;
+      }
+
       const recipe = arrayToAmounts(counts);
       const color = mixPigments(recipe)!;
-      const oklch = colorToOKLCh(color);
       const result: GeneratedTarget = {
         hex: color.toString({ format: 'hex', method: 'map' }),
         recipe,
@@ -1687,7 +1698,7 @@ export function generateTargetColor(
       };
 
       considerFallback(result);
-      if (matchesConstraints(oklch)) return result;
+      if (accepted) return result;
       continue;
     }
 
@@ -1721,9 +1732,20 @@ export function generateTargetColor(
     }
 
     const reduced = reduceCounts(counts);
+    const fastXyz = mixFactorsFastXYZ(reduced, _tmpXYZ);
+    if (!fastXyz) continue;
+    const oklch = xyzToOKLCh(fastXyz);
+    const accepted = matchesConstraints(oklch);
+    const penalty =
+      accepted || vibe === 'all'
+        ? 0
+        : computeVibePenalty(oklch, minL, maxL, constraint, options.targetHueRange);
+    if (!accepted && bestFallback && vibe !== 'all' && penalty >= bestPenalty) {
+      continue;
+    }
+
     const recipe = arrayToAmounts(reduced);
     const color = mixPigments(recipe)!;
-    const oklch = colorToOKLCh(color);
     const result: GeneratedTarget = {
       hex: color.toString({ format: 'hex', method: 'map' }),
       recipe,
@@ -1737,7 +1759,7 @@ export function generateTargetColor(
     };
 
     considerFallback(result);
-    if (matchesConstraints(oklch)) return result;
+    if (accepted) return result;
   }
 
   return bestFallback!;
