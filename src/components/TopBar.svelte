@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import {
     ENDLESS_DIFFICULTIES,
     STUDIO_VIBE_BY_ID,
@@ -17,6 +18,9 @@
     endlessDifficulty: EndlessDifficulty;
     swatchCount: number;
     settingsOpen?: boolean;
+    tourActive?: boolean;
+    tourMenuOpen?: boolean;
+    onModeMenuOpenChange?: (open: boolean) => void;
     onSelectMode: (mode: Exclude<GameMode, 'challenge' | 'custom'>) => void;
     onSelectDifficulty: (difficulty: EndlessDifficulty) => void;
     onOpenPaletteStudio: () => void;
@@ -33,6 +37,9 @@
     endlessDifficulty,
     swatchCount,
     settingsOpen = false,
+    tourActive = false,
+    tourMenuOpen = false,
+    onModeMenuOpenChange,
     onSelectMode,
     onSelectDifficulty,
     onOpenPaletteStudio,
@@ -42,6 +49,27 @@
 
   let modeMenuOpen = $state(false);
   let modeTriggerEl: HTMLButtonElement | undefined = $state();
+  let wasTourActive = false;
+  let lastNotifiedOpen = false;
+
+  $effect(() => {
+    const active = tourActive;
+    const desired = tourMenuOpen;
+    if (active) {
+      modeMenuOpen = desired;
+    } else if (wasTourActive) {
+      modeMenuOpen = false;
+    }
+    wasTourActive = active;
+  });
+
+  $effect(() => {
+    const open = modeMenuOpen;
+    if (open !== lastNotifiedOpen) {
+      lastNotifiedOpen = open;
+      untrack(() => onModeMenuOpenChange?.(open));
+    }
+  });
 
   const modeLabel = $derived(
     target.mode === 'daily'
@@ -101,8 +129,8 @@
 <button
   type="button"
   aria-label="Close mode menu"
-  tabindex={modeMenuOpen ? 0 : -1}
-  data-open={modeMenuOpen ? 'true' : 'false'}
+  tabindex={modeMenuOpen && !tourActive ? 0 : -1}
+  data-open={modeMenuOpen && !tourActive ? 'true' : 'false'}
   class="studio-backdrop fixed inset-0 z-30 bg-black/18 backdrop-blur-[1px]"
   onclick={() => closeModeMenu(false)}
 ></button>
@@ -165,6 +193,7 @@
       aria-hidden={!modeMenuOpen}
       inert={!modeMenuOpen}
       data-open={modeMenuOpen ? 'true' : 'false'}
+      data-tour-target={modeMenuOpen ? 'top-studio-menu' : undefined}
       class="studio-popover studio-popover-left absolute left-0 top-12 z-50 w-[238px] rounded-[18px] p-1.5"
     >
       <button

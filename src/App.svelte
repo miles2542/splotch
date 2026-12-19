@@ -68,7 +68,7 @@
   import RoundBreakdownSheet from './components/RoundBreakdownSheet.svelte';
   import SettingsSheet from './components/SettingsSheet.svelte';
   import StudioToast, { type ToastItem } from './components/StudioToast.svelte';
-  import StudioTour from './components/StudioTour.svelte';
+  import StudioTour, { type TourBeatId } from './components/StudioTour.svelte';
   import SwatchbookModal from './components/SwatchbookModal.svelte';
   import TargetSwatchStrip from './components/TargetSwatchStrip.svelte';
   import TopBar from './components/TopBar.svelte';
@@ -92,6 +92,17 @@
   let showPaletteStudio = $state(false);
   let showSettings = $state(false);
   let showStudioTour = $state(false);
+  let tourMenuOpen = $state(false);
+  let tourLayoutKey = $state(0);
+  let tourDabsAdded = $state(0);
+  let tourDidBlend = $state(false);
+  let tourDidFlatCheck = $state(false);
+  let tourDidToss = $state(false);
+  let tourDidUndo = $state(false);
+  let tourDoneNotice = $state(false);
+  let tourPreMix: PigmentMix | null = null;
+  let tourPreBlended = false;
+  let tourTouchedSlab = false;
   let isFinishing = $state(false);
   let isAutoMixing = $state(false);
   let flatCheckActive = $state(false);
@@ -187,7 +198,7 @@
     if (!persisted.settings.hasSeenTour && !hasChallengeParam) {
       tourAutoTimer = setTimeout(() => {
         tourAutoTimer = null;
-        showStudioTour = true;
+        startStudioTour();
       }, 250);
     }
   });
@@ -318,6 +329,9 @@
     if (flatCheckActive === next) return;
     flatCheckActive = next;
     slab.setFlatCheck(next);
+    if (next && showStudioTour) {
+      tourDidFlatCheck = true;
+    }
   }
 
   function resetRound(nextTarget: ActiveTarget) {
@@ -336,6 +350,11 @@
   }
 
   function handleSelectMode(mode: Exclude<GameMode, 'challenge' | 'custom'>) {
+    if (showStudioTour) {
+      tourPreMix = null;
+      tourTouchedSlab = false;
+      tourMenuOpen = false;
+    }
     if (mode === 'daily') {
       const currentTodayKey = getTodayDateKey();
       const savedDaily = persisted.dailyCompleted[currentTodayKey];
@@ -375,6 +394,11 @@
   }
 
   function handleSelectDifficulty(difficulty: EndlessDifficulty) {
+    if (showStudioTour) {
+      tourPreMix = null;
+      tourTouchedSlab = false;
+      tourMenuOpen = false;
+    }
     updateSettings({ endlessDifficulty: difficulty });
     resetRound(createEndlessTarget(undefined, persisted.settings.endlessVibe, difficulty));
     logStudioEvent('difficulty_change', {
@@ -455,6 +479,10 @@
     const nextMix = addDab(mix, pigment.id, 1.0);
     if (nextMix === mix) return;
     mix = nextMix;
+    if (showStudioTour) {
+      tourDabsAdded += 1;
+      tourTouchedSlab = true;
+    }
 
     syncTargetColorToSlab(nextMix);
     const placement = slab.dropDab(hexToSRGB(pigment.hex));
@@ -544,6 +572,9 @@
         isAutoMixing = false;
         audioBridge.onKnifeEnd();
         syncBlendFromSlab();
+        if (showStudioTour && !isEmpty) {
+          tourDidBlend = true;
+        }
         audioBridge.onHapticTick(10);
 
         const pending = queuedDabs;
@@ -567,6 +598,10 @@
       syncBlendFromSlab();
     } else {
       rebuildSlabFromMix(nextMix);
+    }
+    if (showStudioTour) {
+      tourDidUndo = true;
+      tourTouchedSlab = true;
     }
     logStudioEvent('undo', {
       vol: totalVolume(nextMix),
@@ -594,6 +629,12 @@
     });
     audioBridge.onClear();
 
+    if (showStudioTour) {
+      tourDidUndo = true;
+      tourTouchedSlab = true;
+      return;
+    }
+
     showToast('Slab cleared', {
       actionLabel: 'Undo',
       onAction: handleUndo,
@@ -613,6 +654,10 @@
     syncTargetColorToSlab(nextMix);
     slab.tossHalf();
     syncBlendFromSlab();
+    if (showStudioTour) {
+      tourDidToss = true;
+      tourTouchedSlab = true;
+    }
     tossPulseKey += 1;
     logStudioEvent('toss_half', {
       vol: totalVolume(nextMix),
@@ -673,6 +718,11 @@
 
   function handleDone() {
     if (isEmpty || isFinishing || isReplayingOptimal || isAutoMixing) return;
+    if (showStudioTour) {
+      audioBridge.onButtonTap();
+      tourDoneNotice = true;
+      return;
+    }
     setFlatCheck(false);
     cancelQueuedDabs();
     audioBridge.unlock();
@@ -853,12 +903,67 @@
     updateSettings({ handedness });
   }
 
-  function handleReplayTour() {
+  function startStudioTour() {
+    tourPreMix = isEmpty ? null : mix;
+    tourPreBlended = isBlended;
+    tourTouchedSlab = false;
+    tourDabsAdded = 0;
+    tourDidBlend = false;
+    tourDidFlatCheck = false;
+    tourDidToss = false;
+    tourDidUndo = false;
+    tourDoneNotice = false;
+    tourMenuOpen = false;
+    tourLayoutKey += 1;
     showStudioTour = true;
   }
 
+  function handleTourBeatChange(beat: TourBeatId) {
+    tourDoneNotice = false;
+    tourMenuOpen = beat === 'top-studio';
+    tourLayoutKey += 1;
+
+    if (beat === 'action-bar') {
+      // Ensure Undo & ½ Toss Half are enabled and live-tryable even if the user skipped dropping paint in Beat 2.
+      if (isEmpty) {
+        let demoMix = createPigmentMix('classic_10dab');
+        demoMix = addDab(demoMix, 'yellow_ochre', 1.0);
+        demoMix = addDab(demoMix, 'titanium_white', 1.0);
+        mix = demoMix;
+        tourTouchedSlab = true;
+        rebuildSlabFromMix(demoMix, { blended: true });
+      } else if (!isBlended) {
+        tourTouchedSlab = true;
+        slab.smoothFinishBlend();
+        syncBlendFromSlab();
+      }
+    }
+  }
+
+  function handleReplayTour() {
+    startStudioTour();
+  }
+
   function handleFinishTour() {
+    if (!showStudioTour) return;
+    tourMenuOpen = false;
     showStudioTour = false;
+    setFlatCheck(false);
+    clearPendingTimers();
+
+    if (tourTouchedSlab) {
+      if (tourPreMix) {
+        mix = tourPreMix;
+        rebuildSlabFromMix(tourPreMix, { blended: tourPreBlended });
+      } else {
+        mix = createPigmentMix('classic_10dab');
+        slab.clear({ recordSnapshot: false, clearHistory: true });
+        isBlended = false;
+      }
+    }
+    tourPreMix = null;
+    tourTouchedSlab = false;
+
     if (!persisted.settings.hasSeenTour) {
       updateSettings({ hasSeenTour: true });
     }
@@ -923,24 +1028,47 @@
     endlessDifficulty={persisted.settings.endlessDifficulty}
     {swatchCount}
     settingsOpen={showSettings}
+    tourActive={showStudioTour}
+    {tourMenuOpen}
+    onModeMenuOpenChange={() => {
+      if (showStudioTour) tourLayoutKey += 1;
+    }}
     onSelectMode={handleSelectMode}
     onSelectDifficulty={handleSelectDifficulty}
-    onOpenPaletteStudio={() => (showPaletteStudio = true)}
-    onOpenSwatchbook={() => (showSwatchbook = true)}
-    onOpenSettings={() => (showSettings = true)}
+    onOpenPaletteStudio={() => {
+      if (showStudioTour) handleFinishTour();
+      showPaletteStudio = true;
+    }}
+    onOpenSwatchbook={() => {
+      if (showStudioTour) handleFinishTour();
+      showSwatchbook = true;
+    }}
+    onOpenSettings={() => {
+      if (showStudioTour) handleFinishTour();
+      showSettings = true;
+    }}
   />
 
   <section
     aria-label="Paint mixing area"
     class="color-island mx-3.5 mt-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[22px]"
   >
-    <TargetSwatchStrip {target} {volume} {fullShakeKey} {flatCheckActive} />
+    <TargetSwatchStrip
+      {target}
+      {volume}
+      {fullShakeKey}
+      {flatCheckActive}
+      tourActive={showStudioTour}
+      onInspectorOpenChange={() => {
+        if (showStudioTour) tourLayoutKey += 1;
+      }}
+    />
     <MixingSlab
       {slab}
       {surfaceHex}
       handedness={persisted.settings.handedness}
       {isEmpty}
-      showOnboarding={!persisted.settings.hasSeenOnboarding}
+      showOnboarding={!persisted.settings.hasSeenOnboarding && !showStudioTour}
       {tossPulseKey}
       {isReplayingOptimal}
       {replayKnifePose}
@@ -952,6 +1080,9 @@
       {tubeSqueezeEvent}
       onBlendedChange={(blended) => {
         isBlended = blended;
+        if (showStudioTour && blended && tourDabsAdded >= 2) {
+          tourDidBlend = true;
+        }
       }}
       onFirstInteraction={markOnboardingSeen}
       onAutoMix={handleAutoMix}
@@ -1064,5 +1195,15 @@
 {/if}
 
 {#if showStudioTour}
-  <StudioTour onFinish={handleFinishTour} />
+  <StudioTour
+    onFinish={handleFinishTour}
+    onBeatChange={handleTourBeatChange}
+    dabsAdded={tourDabsAdded}
+    didBlend={tourDidBlend}
+    didFlatCheck={tourDidFlatCheck}
+    didToss={tourDidToss}
+    didUndo={tourDidUndo}
+    doneNotice={tourDoneNotice}
+    layoutKey={tourLayoutKey}
+  />
 {/if}

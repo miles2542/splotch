@@ -673,7 +673,7 @@
             <div class="min-w-0">
               <h3 class="font-display text-[14px] font-black leading-tight">Quick Tour</h3>
               <p class="mt-0.5 font-meta text-[11px] font-medium opacity-60">
-                15-second studio walkthrough
+                Interactive 15-second walkthrough
               </p>
             </div>
             <button

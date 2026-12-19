@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { formatDabCount, MAX_CLASSIC_VOLUME, STUDIO_VIBE_BY_ID } from '../engine/color';
   import { audioBridge } from '../lib/audioBridge';
   import { inspectTargetColor } from '../lib/colorInspector';
@@ -12,9 +12,18 @@
     volume: number;
     fullShakeKey?: number;
     flatCheckActive?: boolean;
+    tourActive?: boolean;
+    onInspectorOpenChange?: (open: boolean) => void;
   }
 
-  let { target, volume, fullShakeKey = 0, flatCheckActive = false }: Props = $props();
+  let {
+    target,
+    volume,
+    fullShakeKey = 0,
+    flatCheckActive = false,
+    tourActive = false,
+    onInspectorOpenChange,
+  }: Props = $props();
 
   const SWATCH_SPEC_STRENGTH = 0.13;
 
@@ -97,6 +106,24 @@
   let copyDone = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let lastTriggerEl: HTMLButtonElement | null = null;
+  let wasTourActive = false;
+  let lastNotifiedInspector = false;
+
+  $effect(() => {
+    const active = tourActive;
+    if (!active && wasTourActive && inspectorOpen) {
+      inspectorOpen = false;
+    }
+    wasTourActive = active;
+  });
+
+  $effect(() => {
+    const open = inspectorOpen;
+    if (open !== lastNotifiedInspector) {
+      lastNotifiedInspector = open;
+      untrack(() => onInspectorOpenChange?.(open));
+    }
+  });
 
   onDestroy(() => {
     if (copyTimer) clearTimeout(copyTimer);
@@ -183,8 +210,8 @@
 <button
   type="button"
   aria-label="Close target color inspector"
-  tabindex={inspectorOpen ? 0 : -1}
-  data-open={inspectorOpen ? 'true' : 'false'}
+  tabindex={inspectorOpen && !tourActive ? 0 : -1}
+  data-open={inspectorOpen && !tourActive ? 'true' : 'false'}
   class="studio-backdrop fixed inset-0 z-30 bg-black/18 backdrop-blur-[1px]"
   onclick={() => closeInspector(false)}
 ></button>
@@ -325,6 +352,7 @@
     aria-hidden={!inspectorOpen}
     inert={!inspectorOpen}
     data-open={inspectorOpen ? 'true' : 'false'}
+    data-tour-target={inspectorOpen ? 'top-studio-menu' : undefined}
     class="studio-popover studio-popover-left absolute left-3 top-[calc(100%+6px)] z-50 w-[min(316px,calc(100%-24px))] rounded-[20px] p-3.5"
     style="color: var(--studio-ink);"
   >
